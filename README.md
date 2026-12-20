@@ -14,6 +14,10 @@ Control multiple Android phones from your Windows PC over **Wi-Fi** or **Mobile 
    - Hardware & phone controls (lock, alarm ring/stop, torch, volume, dial/call, clipboard, installed apps launcher, notification mirror).
    - Device Admin & Device Owner MDM policies (`AgentDeviceAdminReceiver`).
 
+3. **Android Admin App (`android-admin/`)** — *Separate app (`com.argo.admin`) for your own Android phone*:
+   - Full mobile remote console matching the Windows PC app: Dashboard & diagnostics (24h battery curve, PIN/Pattern unlock, app launcher, call/URL/volume controls), Live Screen Mirror + touch/swipe, Live Camera Viewfinder + Photo/Video/Voice/Screen recorders, Live GPS trail & Geofences + Lost Mode, Photos/Files browser & uploader, SMS/WhatsApp/Call Log/Contacts, Live Device Settings & Storage Analyzer, Personal Wi-Fi LAN scanner, and Smart Automations.
+   - Connect with 1 tap by scanning the **Admin Link QR** in PC **Settings → Link Android Admin App** (or sign in with email/password), with encrypted `ntfy.sh` auto-discovery when the PC tunnel URL rotates.
+
 ## Quick Start (PC App)
 1. Install Python dependencies (already verified with Python 3.15):
    ```powershell
@@ -49,6 +53,16 @@ Control multiple Android phones from your Windows PC over **Wi-Fi** or **Mobile 
      # Or with full Device Owner MDM (requires no Google accounts added yet on device):
      .\scripts\provision_device_owner.ps1 -SetDeviceOwner
      ```
+
+## Building & Linking the Android Admin App (`android-admin/`)
+1. Build the debug APK using Gradle:
+   ```powershell
+   cd android-admin
+   gradle :app:assembleDebug
+   ```
+   Output APK: `android-admin/app/build/outputs/apk/debug/app-debug.apk` (`com.argo.admin`, separate from `com.fleet.controller`).
+2. Install **Argo Admin** on your personal Android phone.
+3. On your Windows PC Argo app, open **Settings → Link Android Admin App → Generate Admin QR** and scan it in **Argo Admin** (works over Wi-Fi or 4G/5G Cloudflare Tunnel).
 
 ## Android OS Permission Note
 - Location, Background GPS, Accessibility remote control, Device Admin, Battery Exemption, and Notification Listener are **one-time grants** that persist across reboots.

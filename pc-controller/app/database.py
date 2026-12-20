@@ -162,6 +162,14 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_captures_device_time
                     ON captures(device_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS admin_link_codes (
+                    code TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    used INTEGER NOT NULL DEFAULT 0,
+                    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+                );
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -277,6 +285,49 @@ class Database:
                 return None
             conn.execute("UPDATE pairing_codes SET used = 1 WHERE code = ?", (clean,))
             return dict(row)
+
+    def create_admin_link_code(self, owner_id: str, ttl_sec: int = 600) -> dict[str, Any]:
+        expires_at = int(time.time()) + ttl_sec
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM admin_link_codes WHERE expires_at < ? OR used = 1", (int(time.time()),))
+            for _ in range(10):
+                code = f"{secrets.randbelow(900000) + 100000}"
+                existing = conn.execute("SELECT 1 FROM admin_link_codes WHERE code = ?", (code,)).fetchone()
+                if not existing:
+                    conn.execute(
+                        "INSERT INTO admin_link_codes (code, owner_id, expires_at, used) VALUES (?, ?, ?, 0)",
+                        (code, owner_id, expires_at),
+                    )
+                    return {"code": code, "expires_at": expires_at}
+        raise RuntimeError("Unable to generate unique admin link code")
+
+    def consume_admin_link_code(self, code: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        clean = code.strip()
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM admin_link_codes WHERE code = ? AND used = 0 AND expires_at >= ?",
+                (clean, now),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute("UPDATE admin_link_codes SET used = 1 WHERE code = ?", (clean,))
+            return dict(row)
+
+    def update_user_credentials(self, user_id: str, email: str, name: str, password_hash: str) -> dict[str, Any] | None:
+        norm_email = email.strip().lower()
+        with self._lock, self._connect() as conn:
+            conflict = conn.execute(
+                "SELECT id FROM users WHERE email = ? AND id != ?",
+                (norm_email, user_id),
+            ).fetchone()
+            if conflict:
+                return None
+            conn.execute(
+                "UPDATE users SET email = ?, name = ?, password_hash = ? WHERE id = ?",
+                (norm_email, name.strip(), password_hash, user_id),
+            )
+        return self.get_user_by_id(user_id)
 
     def upsert_device(
         self,

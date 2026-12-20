@@ -2663,6 +2663,28 @@
     showToast("System log copied");
   });
 
+  let lastAdminLinkPayload = "";
+  if ($("btn-gen-admin-link")) {
+    $("btn-gen-admin-link").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/admin/pair/create", { method: "POST" });
+        lastAdminLinkPayload = res.qr_payload || "";
+        $("admin-link-qr-img").src = `data:image/png;base64,${res.qr_base64}`;
+        $("admin-link-code").textContent = res.code;
+        $("admin-link-url").textContent = res.server_url;
+        $("admin-link-result").classList.remove("hidden");
+        showToast("Admin link QR & code generated");
+      } catch (e) { showToast(e.message); }
+    });
+  }
+  if ($("btn-copy-admin-link")) {
+    $("btn-copy-admin-link").addEventListener("click", async () => {
+      if (!lastAdminLinkPayload) return;
+      await navigator.clipboard.writeText(lastAdminLinkPayload);
+      showToast("Admin link data copied");
+    });
+  }
+
   // ---- Theme & 120fps Motion Preferences ----
   function syncThemeButton() {
     const t = document.documentElement.getAttribute("data-theme") || "light";

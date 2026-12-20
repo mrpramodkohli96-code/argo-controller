@@ -52,6 +52,10 @@ class SettingsUpdateRequest(BaseModel):
     save_subdir_by_type: bool = True
 
 
+class RedeemAdminLinkRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=16)
+
+
 class CreatePairingRequest(BaseModel):
     device_label: str = Field(default="", max_length=80)
 
@@ -226,8 +230,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         if db.get_user_by_email(req.email):
             raise HTTPException(status_code=409, detail="Email is already registered")
         user = db.create_user(req.email, req.name, hash_password(req.password))
-        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=7 * 86400)
-        return {"token": token, "user": user}
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=30 * 86400)
+        port = load_settings().get("port", 8765)
+        return {
+            "token": token,
+            "user": user,
+            "discovery_secret": user.get("discovery_secret", ""),
+            "public_url": _effective_server_url(),
+            "local_urls": [f"http://{ip}:{port}" for ip in get_local_ips()],
+        }
 
     @app.post("/api/auth/login")
     def login(req: LoginRequest) -> dict[str, Any]:
@@ -240,8 +251,23 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "name": user["name"],
             "created_at": user["created_at"],
         }
-        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=7 * 86400)
-        return {"token": token, "user": safe_user}
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=30 * 86400)
+        port = load_settings().get("port", 8765)
+        return {
+            "token": token,
+            "user": safe_user,
+            "discovery_secret": user.get("discovery_secret", ""),
+            "public_url": _effective_server_url(),
+            "local_urls": [f"http://{ip}:{port}" for ip in get_local_ips()],
+        }
+
+    @app.post("/api/auth/set-credentials")
+    def set_credentials(req: RegisterRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        updated = db.update_user_credentials(user["id"], req.email, req.name, hash_password(req.password))
+        if not updated:
+            raise HTTPException(status_code=409, detail="Email is already in use by another account")
+        token = create_token({"sub": updated["id"], "email": updated["email"], "role": "user"}, expires_in_sec=30 * 86400)
+        return {"ok": True, "token": token, "user": updated}
 
     def _is_local_request(request: Request) -> bool:
         proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip", "forwarded")
@@ -2004,6 +2030,56 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "local_urls": [f"http://{ip}:{settings.get('port', 8765)}" for ip in get_local_ips()],
             "qr_payload": qr_payload,
             "qr_base64": _generate_qr_base64(qr_payload),
+        }
+
+    @app.post("/api/admin/pair/create")
+    def create_admin_pair(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        code_row = db.create_admin_link_code(user["id"])
+        settings = load_settings()
+        server_url = _effective_server_url()
+        local_urls = [f"http://{ip}:{settings.get('port', 8765)}" for ip in get_local_ips()]
+        qr_payload = json.dumps(
+            {
+                "type": "argo_admin",
+                "server_url": server_url,
+                "admin_code": code_row["code"],
+                "email": user["email"],
+                "discovery_secret": user.get("discovery_secret", ""),
+                "local_urls": local_urls,
+            }
+        )
+        return {
+            "code": code_row["code"],
+            "expires_at": code_row["expires_at"],
+            "server_url": server_url,
+            "local_urls": local_urls,
+            "discovery_secret": user.get("discovery_secret", ""),
+            "qr_payload": qr_payload,
+            "qr_base64": _generate_qr_base64(qr_payload),
+        }
+
+    @app.post("/api/admin/pair/redeem")
+    def redeem_admin_pair(req: RedeemAdminLinkRequest) -> dict[str, Any]:
+        row = db.consume_admin_link_code(req.code)
+        if not row:
+            raise HTTPException(status_code=400, detail="Invalid or expired admin link code")
+        user = db.get_user_by_id(row["owner_id"])
+        if not user:
+            raise HTTPException(status_code=400, detail="Owner account not found")
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=30 * 86400)
+        port = load_settings().get("port", 8765)
+        safe_user = {
+            "id": user["id"],
+            "email": user["email"],
+            "name": user["name"],
+            "created_at": user["created_at"],
+        }
+        return {
+            "token": token,
+            "user": safe_user,
+            "discovery_secret": user.get("discovery_secret", ""),
+            "public_url": _effective_server_url(),
+            "local_urls": [f"http://{ip}:{port}" for ip in get_local_ips()],
         }
 
     @app.post("/api/pairing/redeem")

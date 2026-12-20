@@ -18,6 +18,10 @@ android-agent/.gradle/
 android-agent/build/
 android-agent/app/build/
 android-agent/local.properties
+android-admin/.gradle/
+android-admin/build/
+android-admin/app/build/
+android-admin/local.properties
 *.apk
 *.aab
 *.keystore

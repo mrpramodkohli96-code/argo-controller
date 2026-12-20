@@ -1284,6 +1284,28 @@
                   </div>
                   <button type="submit" class="btn btn-primary btn-full">Save &amp; Apply Settings</button>
                 </form>
+
+                <div class="divider mt-sm"></div>
+                <div class="card-header mt-sm">
+                  <div>
+                    <h3>Link Android Admin App</h3>
+                    <span class="muted small">Control your fleet from your personal Android phone</span>
+                  </div>
+                  <button type="button" id="btn-gen-admin-link" class="btn btn-primary btn-sm">Generate Admin QR</button>
+                </div>
+                <div id="admin-link-result" class="pair-result hidden">
+                  <div class="qr-frame">
+                    <img id="admin-link-qr-img" alt="Android Admin Link QR" class="qr-img" />
+                  </div>
+                  <div class="pair-details">
+                    <div class="code-box">
+                      <span class="muted small">6-Digit Admin Link Code (10 min)</span>
+                      <strong id="admin-link-code" class="big-code tabular">------</strong>
+                    </div>
+                    <p class="small"><strong>Relay URL:</strong> <code id="admin-link-url" class="url-code"></code></p>
+                    <button type="button" id="btn-copy-admin-link" class="btn btn-secondary btn-sm">Copy Link Data</button>
+                  </div>
+                </div>
               </div>
 
               <!-- Appearance & Motion -->

@@ -114,6 +114,18 @@ class FleetControllerTests(unittest.TestCase):
         self.assertEqual(len(list_data["devices"]), 1)
         self.assertEqual(list_data["devices"][0]["name"], "Pixel 9")
 
+        # Admin link QR / 6-digit code flow for Android Admin App
+        st_adm, adm_pair = self._http("POST", "/api/admin/pair/create", {}, token=token)
+        self.assertEqual(st_adm, 200, adm_pair)
+        self.assertEqual(len(adm_pair["code"]), 6)
+        st_red, adm_session = self._http("POST", "/api/admin/pair/redeem", {"code": adm_pair["code"]})
+        self.assertEqual(st_red, 200, adm_session)
+        self.assertTrue(adm_session["token"])
+        self.assertTrue(adm_session["discovery_secret"])
+        # One-time admin code cannot be reused
+        st_red2, _ = self._http("POST", "/api/admin/pair/redeem", {"code": adm_pair["code"]})
+        self.assertEqual(st_red2, 400)
+
     def test_discovery_packet_encrypt_and_tamper_rejection(self) -> None:
         secret = "0123456789abcdef" * 4
         pkt = encrypt_endpoint_packet(secret, {"public_url": "https://abc.trycloudflare.com", "local_urls": [], "ts": 12345})
