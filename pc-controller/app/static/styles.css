@@ -712,8 +712,9 @@
     position: relative;
     overflow: hidden;
     border: 1px solid transparent;
-    border-radius: 9px;
-    padding: 7px 13px;
+    border-radius: 999px;
+    padding: 9px 18px;
+    min-height: 36px;
     font-size: 12.5px;
     font-weight: 600;
     cursor: pointer;
@@ -723,15 +724,16 @@
     gap: 6px;
     text-decoration: none;
     white-space: nowrap;
+    flex-shrink: 0;
     transition: transform 140ms var(--ease-spring), background-color 150ms ease, border-color 150ms ease, box-shadow 180ms ease;
     will-change: transform;
   }
   .btn:hover { transform: translateY(-1px); }
   .btn:active { transform: scale(0.955); }
-  .btn-primary:hover { background: var(--accent-hover); box-shadow: 0 6px 16px rgba(0, 122, 255, 0.34); }
-  .btn-sm { padding: 5.5px 11px; font-size: 12px; border-radius: 8px; }
-  .btn-lg { padding: 10px 20px; font-size: 14px; border-radius: 12px; }
-  .btn-pill { border-radius: 999px; padding: 6.5px 15px; }
+  .btn-primary:hover { background: var(--accent-hover); box-shadow: 0 6px 16px rgba(37, 36, 32, 0.22); }
+  .btn-sm { padding: 7px 15px; min-height: 32px; font-size: 12px; border-radius: 999px; }
+  .btn-lg { padding: 12px 24px; min-height: 44px; font-size: 14px; border-radius: 999px; }
+  .btn-pill { border-radius: 999px; padding: 9px 18px; }
   .btn-full { width: 100%; }
 
   .btn-primary {
@@ -1321,7 +1323,8 @@
 
   /* Lists & Forms */
   .stack-form { display: grid; gap: 12px; }
-  .inline-form { display: flex; gap: 8px; align-items: center; }
+  .inline-form { display: flex; gap: 10px; align-items: center; }
+  .inline-form .btn { flex-shrink: 0; }
   .field { display: grid; gap: 5px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
   .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; font-weight: 600; cursor: pointer; }
   .divider { height: 1px; background: var(--border); margin: 4px 0; }
