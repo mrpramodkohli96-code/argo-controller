@@ -1189,8 +1189,17 @@
   });
   $("open-url-form").addEventListener("submit", (e) => {
     e.preventDefault();
-    const url = $("open-url-input").value.trim();
-    if (url) runSmartAction("open_url", { url });
+    const raw = $("open-url-input").value.trim();
+    if (!raw) return;
+    let url;
+    if (/^https?:\/\//i.test(raw)) {
+      url = raw;
+    } else if (/^[^\s]+\.[^\s]{2,}/.test(raw)) {
+      url = `https://${raw}`;
+    } else {
+      url = `https://www.google.com/search?q=${encodeURIComponent(raw)}`;
+    }
+    runSmartAction("open_url", { url });
   });
   $("vol-media").addEventListener("change", (e) => sendCommand("volume", { stream: "music", percent: Number(e.target.value) }));
   $("vol-ring").addEventListener("change", (e) => sendCommand("volume", { stream: "ring", percent: Number(e.target.value) }));
