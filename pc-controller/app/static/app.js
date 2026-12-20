@@ -1682,8 +1682,8 @@
       } catch (e) { showToast(e.message); }
     });
   }
-  if ($("btn-stop-screen")) {
-    $("btn-stop-screen").addEventListener("click", async () => {
+  if ($("btn-stop-screen-rec")) {
+    $("btn-stop-screen-rec").addEventListener("click", async () => {
       if (!state.selectedId) return;
       const st = $("screen-record-status");
       if (st) { st.textContent = "Saving…"; st.className = "pill pill-connecting"; }
