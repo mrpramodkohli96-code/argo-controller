@@ -85,11 +85,20 @@ class AgentService : Service() {
                 put("data", entry)
             })
         }
+
+        fun startReplyTalk(): Boolean {
+            return activeInstance?.walkieTalkie?.startTalking() == true
+        }
+
+        fun stopReplyTalk() {
+            activeInstance?.walkieTalkie?.stopTalking()
+        }
     }
 
     private lateinit var prefs: AgentPrefs
     private lateinit var controller: DeviceController
     private lateinit var locationTracker: LocationTracker
+    private lateinit var walkieTalkie: WalkieTalkieEngine
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val client = OkHttpClient.Builder()
@@ -156,6 +165,19 @@ class AgentService : Service() {
                 put("location", locJson)
             })
         }
+        walkieTalkie = WalkieTalkieEngine(
+            context = this,
+            onSendJson = { obj -> sendJson(obj) },
+            onStatusChanged = { liveLabel ->
+                if (liveLabel != null) {
+                    connectionState = liveLabel
+                    updateNotification(liveLabel)
+                } else {
+                    connectionState = if (webSocket != null) "Connected" else "Disconnected"
+                    updateNotification(connectionState)
+                }
+            }
+        )
 
         startForegroundSafely("Connecting to FleetPulse...")
         registerNetworkWatcher()
@@ -370,7 +392,28 @@ class AgentService : Service() {
 
     private fun handleIncoming(raw: String) {
         val msg = runCatching { JSONObject(raw) }.getOrNull() ?: return
-        if (msg.optString("type") != "command") return
+        val msgType = msg.optString("type")
+        if (msgType == "ptt_start") {
+            walkieTalkie.startPlayback(
+                sessionId = msg.optString("session_id"),
+                sampleRate = msg.optInt("sample_rate", 16000),
+                loud = msg.optBoolean("loud", true),
+                fromName = msg.optString("from_name", "Admin")
+            )
+            return
+        }
+        if (msgType == "ptt_audio") {
+            walkieTalkie.enqueuePcmBase64(
+                pcmBase64 = msg.optString("pcm"),
+                sampleRate = msg.optInt("sample_rate", 16000)
+            )
+            return
+        }
+        if (msgType == "ptt_stop") {
+            walkieTalkie.stopPlayback()
+            return
+        }
+        if (msgType != "command") return
 
         val cmdId = msg.optString("cmd_id")
         val command = msg.optString("command")
@@ -840,6 +883,7 @@ class AgentService : Service() {
         activeInstance = null
         mainHandler.removeCallbacksAndMessages(null)
         locationTracker.stop()
+        walkieTalkie.release()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         runCatching { cm.unregisterNetworkCallback(networkCallback) }
         webSocket?.close(1000, "Service stopped")

@@ -595,6 +595,31 @@
                     <button type="button" id="btn-stop-audio" class="btn btn-danger btn-sm">Stop</button>
                   </div>
                 </div>
+
+                <!-- Live Walkie-Talkie (Ten-Ten style instant speaker voice) -->
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Live Walkie-Talkie</h3>
+                      <span class="muted small">No ringing or dialing • voice plays live through phone speaker even when locked</span>
+                    </div>
+                    <span id="ptt-status-pill" class="pill pill-muted">Ready</span>
+                  </div>
+                  <div class="inline-form wrap-form">
+                    <label class="side-toggle-row" style="gap:8px">
+                      <span class="small">Loud Speaker</span>
+                      <input type="checkbox" class="ios-switch" id="ptt-loud-toggle" checked />
+                    </label>
+                    <label class="side-toggle-row" style="gap:8px">
+                      <span class="small">All Phones</span>
+                      <input type="checkbox" class="ios-switch" id="ptt-all-toggle" />
+                    </label>
+                  </div>
+                  <div class="inline-form wrap-form mt-xs">
+                    <button type="button" id="btn-ptt-hold" class="btn btn-primary" style="flex:1">Hold to Talk</button>
+                    <button type="button" id="btn-ptt-lock" class="btn btn-secondary btn-sm">Hands-Free</button>
+                  </div>
+                </div>
               </div>
             </div>
 

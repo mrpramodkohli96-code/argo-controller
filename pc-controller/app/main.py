@@ -2447,6 +2447,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     dev = db.get_device(device_id)
                     if dev and dev["owner_id"] == owner_id and device_id in hub.latest_frames:
                         await websocket.send_json(hub.latest_frames[device_id])
+                elif msg_type in ("ptt_start", "ptt_audio", "ptt_stop"):
+                    device_id = str(data.get("device_id") or "")
+                    sent = await hub.relay_ptt_to_devices(owner_id, device_id, data)
+                    if msg_type == "ptt_start" and sent == 0:
+                        await websocket.send_json({"type": "error", "device_id": device_id, "message": "Target phone is offline for Walkie-Talkie"})
         except WebSocketDisconnect:
             pass
         finally:

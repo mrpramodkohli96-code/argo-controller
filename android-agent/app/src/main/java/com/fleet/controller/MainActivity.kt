@@ -362,7 +362,41 @@ class MainActivity : ComponentActivity() {
                 prefs.clearPairing()
                 refreshUi()
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(row)
+            addView(row, lpBottom(10))
+
+            val pttBtn = Button(this@MainActivity).apply {
+                text = "Hold to Talk (Walkie-Talkie Reply)"
+                isAllCaps = false
+                setTextColor(Color.parseColor("#FAF8F4"))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#D46B43"))
+                }
+                setOnTouchListener { v, event ->
+                    when (event.action) {
+                        android.view.MotionEvent.ACTION_DOWN -> {
+                            val ok = AgentService.startReplyTalk()
+                            if (ok) {
+                                text = "TALKING LIVE — Release to Stop"
+                                (background as? GradientDrawable)?.setColor(Color.parseColor("#C43E32"))
+                            } else {
+                                Toast.makeText(this@MainActivity, "Grant Microphone permission & reconnect", Toast.LENGTH_SHORT).show()
+                            }
+                            true
+                        }
+                        android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                            AgentService.stopReplyTalk()
+                            text = "Hold to Talk (Walkie-Talkie Reply)"
+                            (background as? GradientDrawable)?.setColor(Color.parseColor("#D46B43"))
+                            v.performClick()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+            }
+            addView(pttBtn)
         }
         root.addView(pairedCard, lpBottom(14))
 

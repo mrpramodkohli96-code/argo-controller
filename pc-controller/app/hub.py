@@ -226,6 +226,12 @@ class FleetHub:
                 },
             )
 
+        elif msg_type in ("ptt_start", "ptt_audio", "ptt_stop"):
+            fwd = dict(data)
+            fwd["device_id"] = device_id
+            fwd["timestamp"] = int(time.time() * 1000)
+            await self.broadcast_to_owner(owner_id, fwd)
+
         elif msg_type in ("ui_tree", "apps", "notifications", "social_messages", "social_message", "clipboard", "messages", "media_list", "files_list", "file_text", "cameras_list", "call_log", "contacts_list", "storage_stats"):
             await self.broadcast_to_owner(
                 owner_id,
@@ -354,3 +360,29 @@ class FleetHub:
         for did in target_ids:
             results[did] = await self.send_command(owner_id, did, command, params, await_ack=False)
         return {"ok": True, "targets": len(target_ids), "results": results}
+
+    async def relay_ptt_to_devices(
+        self,
+        owner_id: str,
+        device_id: str,
+        message: dict[str, Any],
+    ) -> int:
+        targets: list[tuple[str, WebSocket]] = []
+        if device_id == "all" or bool(message.get("broadcast")):
+            for did, ws in list(self.device_sockets.items()):
+                if self.device_owners.get(did) == owner_id:
+                    targets.append((did, ws))
+        else:
+            if self.device_owners.get(device_id) == owner_id:
+                ws = self.device_sockets.get(device_id)
+                if ws is not None:
+                    targets.append((device_id, ws))
+
+        sent = 0
+        for did, ws in targets:
+            try:
+                await ws.send_json(message)
+                sent += 1
+            except Exception:
+                pass
+        return sent

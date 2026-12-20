@@ -332,6 +332,9 @@ fun ScreenStudioScreen(
             }
         }
 
+        // 4B. Live Walkie-Talkie (Ten-Ten style instant speaker voice)
+        WalkieTalkieCard(state, vm)
+
         // 5. Active Capture Player / Viewer + Transcript
         state.activeCapture?.let { cap ->
             CapturePlayerCard(cap, state, vm)

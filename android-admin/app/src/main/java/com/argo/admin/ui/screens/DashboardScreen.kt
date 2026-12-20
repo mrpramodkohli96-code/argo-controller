@@ -168,6 +168,9 @@ fun DashboardScreen(
             }
         }
 
+        // 1B. Live Walkie-Talkie (Ten-Ten style instant speaker voice)
+        WalkieTalkieCard(state, vm)
+
         // 2. Quick Toggles
         ClayCard {
             SectionHeader("Quick Actions", "Instant device state toggles")

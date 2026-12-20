@@ -36,6 +36,7 @@ import com.argo.admin.data.SmsMessage
 import com.argo.admin.data.SocialMessage
 import com.argo.admin.data.StorageStats
 import com.argo.admin.data.UiTreeNode
+import com.argo.admin.data.WalkieTalkieEngine
 import com.argo.admin.data.toStringList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -131,7 +132,15 @@ data class AdminUiState(
     val serverSettings: ServerSettings = ServerSettings(),
     val appInfo: AppInfoData = AppInfoData(),
     val automations: List<AutomationRule> = emptyList(),
-    val pairingResult: PairingResult? = null
+    val pairingResult: PairingResult? = null,
+
+    // Live Walkie-Talkie (Ten-Ten style PTT)
+    val pttTalking: Boolean = false,
+    val pttLocked: Boolean = false,
+    val pttLoud: Boolean = true,
+    val pttBroadcastAll: Boolean = false,
+    val pttLevel: Float = 0f,
+    val pttReceivingFrom: String? = null
 ) {
     val selectedDevice: DeviceInfo?
         get() = devices.firstOrNull { it.id == selectedDeviceId } ?: devices.firstOrNull()
@@ -158,6 +167,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private var telemetryPollJob: Job? = null
     private var lastGeoKey = ""
     private var pendingDownloadKind = ""
+
+    private val walkieTalkie = WalkieTalkieEngine(
+        onSendJson = { obj -> api.sendWsJson(obj) },
+        onLevel = { lvl -> _ui.update { it.copy(pttLevel = lvl) } },
+        onReceivingChanged = { from -> _ui.update { it.copy(pttReceivingFrom = from) } }
+    )
 
     init {
         if (prefs.isSignedIn) {
@@ -491,6 +506,21 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            }
+            "ptt_start" -> {
+                walkieTalkie.startPlayback(
+                    sampleRate = msg.optInt("sample_rate", 16000),
+                    fromName = msg.optString("from_name", "Phone")
+                )
+            }
+            "ptt_audio" -> {
+                walkieTalkie.enqueuePcmBase64(
+                    pcmBase64 = msg.optString("pcm"),
+                    sampleRate = msg.optInt("sample_rate", 16000)
+                )
+            }
+            "ptt_stop" -> {
+                walkieTalkie.stopPlayback()
             }
             "camera_frame" -> if (devId == selectedId) {
                 val bmp = decodeBase64Bitmap(msg.optString("image"))
@@ -1732,9 +1762,54 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }.getOrNull()
     }
 
+    // ---- Live Walkie-Talkie (Ten-Ten style PTT) ----
+    fun setPttLoud(loud: Boolean) {
+        _ui.update { it.copy(pttLoud = loud) }
+    }
+
+    fun setPttBroadcastAll(all: Boolean) {
+        _ui.update { it.copy(pttBroadcastAll = all) }
+    }
+
+    fun startPttTalk() {
+        val st = _ui.value
+        val targetId = if (st.pttBroadcastAll) "all" else (st.selectedDevice?.id ?: "")
+        if (targetId.isBlank()) {
+            showToast("Select a device or enable Broadcast to All")
+            return
+        }
+        val ok = walkieTalkie.startTalking(
+            targetDeviceId = targetId,
+            broadcastAll = st.pttBroadcastAll,
+            loud = st.pttLoud,
+            fromName = st.userName.ifBlank { "Argo Admin" }
+        )
+        if (ok) {
+            _ui.update { it.copy(pttTalking = true) }
+        } else {
+            showToast("Could not start Walkie-Talkie (check mic & connection)")
+        }
+    }
+
+    fun stopPttTalk() {
+        walkieTalkie.stopTalking()
+        _ui.update { it.copy(pttTalking = false, pttLocked = false, pttLevel = 0f) }
+    }
+
+    fun togglePttHandsFree() {
+        val st = _ui.value
+        if (st.pttTalking && st.pttLocked) {
+            stopPttTalk()
+        } else {
+            _ui.update { it.copy(pttLocked = true) }
+            if (!st.pttTalking) startPttTalk()
+        }
+    }
+
     override fun onCleared() {
         reconnectJob?.cancel()
         telemetryPollJob?.cancel()
+        walkieTalkie.release()
         api.disconnectWebSocket()
         super.onCleared()
     }
