@@ -1,0 +1,1523 @@
+"""FastAPI application: auth, QR/login device pairing, REST APIs, and WebSocket relays."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+from contextlib import asynccontextmanager
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import time
+from typing import Any
+
+import qrcode
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .auth import create_token, hash_password, verify_password, verify_token
+from .config import get_data_dir, get_local_ips, load_settings, save_settings
+from .database import Database
+from .discovery import publish_endpoint
+from .hub import FleetHub
+from .tunnel import TunnelManager
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class RegisterRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    name: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=6, max_length=128)
+
+
+class LoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class SettingsUpdateRequest(BaseModel):
+    public_url: str = Field(default="", max_length=255)
+    cloudflare_tunnel_token: str = Field(default="", max_length=512)
+    auto_tunnel: bool = True
+    location_interval_sec: int = Field(default=10, ge=1, le=3600)
+
+
+class CreatePairingRequest(BaseModel):
+    device_label: str = Field(default="", max_length=80)
+
+
+class RedeemPairingRequest(BaseModel):
+    code: str = Field(min_length=4, max_length=16)
+    device_id: str | None = None
+    device_name: str = Field(default="Android Phone", max_length=80)
+    model: str = Field(default="", max_length=80)
+    manufacturer: str = Field(default="", max_length=80)
+    android_version: str = Field(default="", max_length=40)
+
+
+class DirectLoginPairRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=120)
+    password: str = Field(min_length=1, max_length=128)
+    device_id: str | None = None
+    device_name: str = Field(default="Android Phone", max_length=80)
+    model: str = Field(default="", max_length=80)
+    manufacturer: str = Field(default="", max_length=80)
+    android_version: str = Field(default="", max_length=40)
+
+
+class RenameDeviceRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class CommandRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+    await_ack: bool = False
+
+
+class BroadcastCommandRequest(BaseModel):
+    device_ids: list[str] | None = None
+    command: str = Field(min_length=1, max_length=64)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _generate_qr_base64(content: str) -> str:
+    img = qrcode.make(content)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def create_app(db_path: Path | None = None) -> FastAPI:
+    db = Database(db_path=db_path)
+    hub = FleetHub(db=db)
+    settings_init = load_settings()
+    port_num = int(settings_init.get("port", 8765))
+
+    def _publish_all_users(pub_url: str) -> None:
+        if os.environ.get("FLEET_DISABLE_TUNNEL") == "1":
+            return
+        local_urls = [f"http://{ip}:{port_num}" for ip in get_local_ips()]
+        for sec in db.list_discovery_secrets():
+            publish_endpoint(sec, pub_url, local_urls)
+
+    tunnel = TunnelManager(port=port_num, on_url_ready=_publish_all_users)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop_event = asyncio.Event()
+
+        async def _refresh_discovery_loop() -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=10_800)
+                except asyncio.TimeoutError:
+                    eff = _effective_server_url()
+                    if eff.startswith("https://"):
+                        await asyncio.to_thread(_publish_all_users, eff)
+
+        if os.environ.get("FLEET_DISABLE_TUNNEL") != "1" and load_settings().get("auto_tunnel", True):
+            tunnel.start()
+        bg_task = asyncio.create_task(_refresh_discovery_loop())
+        try:
+            yield
+        finally:
+            stop_event.set()
+            bg_task.cancel()
+            tunnel.stop()
+
+    app = FastAPI(title="Argo PC Device Controller", version="3.0.0", lifespan=lifespan)
+    app.state.db = db
+    app.state.hub = hub
+    app.state.tunnel = tunnel
+
+    def get_current_user(authorization: str | None = Header(default=None), token: str | None = Query(default=None)) -> dict[str, Any]:
+        raw_token = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            raw_token = authorization.split(" ", 1)[1].strip()
+        elif token:
+            raw_token = token.strip()
+        if not raw_token:
+            raise HTTPException(status_code=401, detail="Missing bearer token")
+        payload = verify_token(raw_token)
+        if not payload or payload.get("role") != "user":
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        user = db.get_user_by_id(str(payload.get("sub") or ""))
+        if not user:
+            raise HTTPException(status_code=401, detail="User no longer exists")
+        return user
+
+    def _authenticate_device(authorization: str | None, token: str | None) -> dict[str, Any]:
+        raw = ""
+        if authorization and authorization.lower().startswith("bearer "):
+            raw = authorization.split(" ", 1)[1].strip()
+        elif token:
+            raw = token.strip()
+        payload = verify_token(raw)
+        if not payload or payload.get("role") != "device":
+            raise HTTPException(status_code=401, detail="Unauthorized device token")
+        device = db.get_device(str(payload.get("sub") or ""))
+        if not device or device["owner_id"] != payload.get("owner_id") or device["token_version"] != payload.get("tv"):
+            raise HTTPException(status_code=403, detail="Device revoked or unknown")
+        return device
+
+    transfers_dir = get_data_dir() / "transfers"
+    outbox_dir = get_data_dir() / "outbox"
+    transfers_dir.mkdir(parents=True, exist_ok=True)
+    outbox_dir.mkdir(parents=True, exist_ok=True)
+    transfer_registry: dict[str, dict[str, Any]] = {}
+    outbox_registry: dict[str, dict[str, Any]] = {}
+
+    @app.get("/")
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/favicon.ico")
+    def favicon() -> FileResponse:
+        ico = STATIC_DIR / "fleetpulse.ico"
+        if ico.exists():
+            return FileResponse(ico)
+        raise HTTPException(status_code=404)
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def _effective_server_url() -> str:
+        settings = load_settings()
+        saved = str(settings.get("public_url") or "").strip().rstrip("/")
+        if saved:
+            return saved
+        if tunnel.public_url:
+            return tunnel.public_url.rstrip("/")
+        return f"http://{get_local_ips()[0]}:{settings.get('port', 8765)}"
+
+    @app.get("/api/health")
+    def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "online_devices": len(hub.device_sockets),
+            "tunnel": tunnel.status(),
+        }
+
+    @app.get("/api/setup/status")
+    def setup_status() -> dict[str, Any]:
+        settings = load_settings()
+        port = settings.get("port", 8765)
+        ips = get_local_ips()
+        return {
+            "has_users": db.count_users() > 0,
+            "local_urls": [f"http://{ip}:{port}" for ip in ips],
+            "public_url": _effective_server_url(),
+            "tunnel": tunnel.status(),
+            "location_interval_sec": settings.get("location_interval_sec", 10),
+        }
+
+    @app.post("/api/auth/register")
+    def register(req: RegisterRequest) -> dict[str, Any]:
+        if db.get_user_by_email(req.email):
+            raise HTTPException(status_code=409, detail="Email is already registered")
+        user = db.create_user(req.email, req.name, hash_password(req.password))
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=7 * 86400)
+        return {"token": token, "user": user}
+
+    @app.post("/api/auth/login")
+    def login(req: LoginRequest) -> dict[str, Any]:
+        user = db.get_user_by_email(req.email)
+        if not user or not verify_password(req.password, user["password_hash"]):
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+        safe_user = {
+            "id": user["id"],
+            "email": user["email"],
+            "name": user["name"],
+            "created_at": user["created_at"],
+        }
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=7 * 86400)
+        return {"token": token, "user": safe_user}
+
+    def _is_local_request(request: Request) -> bool:
+        proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip", "forwarded")
+        if any(request.headers.get(h) for h in proxy_headers):
+            return False
+        host = (request.client.host if request.client else "").strip().lower()
+        return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
+    @app.get("/api/auth/session")
+    def local_session(request: Request) -> dict[str, Any]:
+        """Auto-issue operator session for direct local PC access (blocked over public tunnels)."""
+        if not _is_local_request(request):
+            raise HTTPException(status_code=403, detail="Auto-session is restricted to the local PC")
+        user = db.get_first_user()
+        if not user:
+            user = db.create_user(
+                "operator@fleetpulse.local",
+                "Local Operator",
+                hash_password(secrets.token_urlsafe(24)),
+            )
+        token = create_token({"sub": user["id"], "email": user["email"], "role": "user"}, expires_in_sec=30 * 86400)
+        safe_user = {
+            "id": user["id"],
+            "email": user["email"],
+            "name": user["name"],
+            "created_at": user["created_at"],
+        }
+        return {"token": token, "user": safe_user}
+
+    APP_VERSION = "3.2.0"
+    APP_CREATOR = "Pramod Kumar Kohli (Ronnie)"
+    APP_CHANGELOG = [
+        {
+            "version": "3.2.0",
+            "date": "2026-12-20",
+            "title": "Action Fixes, Screen+Camera Hub, 3D Satellite Map, 10 Themes & Font Sizes",
+            "items": [
+                "Fixed Launch App, Phone Call, and Open URL (uses default browser) via instant ADB am start + SYSTEM_ALERT_WINDOW grant for 4G/5G.",
+                "Upgraded remote unlock on Mobile Internet with longer wake timing, broader digit/desc matching, and keypad coordinate fallback.",
+                "Moved Remote Camera into the dedicated Screen tab alongside Live Mirror & useful Screen controls.",
+                "Added 3D / Satellite / Street Map switcher on Live Location (Esri World Imagery Satellite + Topo 3D + OSM Street).",
+                "Added Photos & Videos resolution badges, Grid Size selector, Sort & Filter options.",
+                "Added live in-app Android Device Settings controls (Wi-Fi, Bluetooth, Brightness, Timeout, Font Scale, Auto-Rotate, Animation Speed).",
+                "Added Font Size selector + 10 vibrant multi-color Material 3 Expressive themes + calm frosted animated notifications.",
+                "Right-aligned Load Everything, Stop Action, Rename, and Unpair; tightened Dashboard layout spacing.",
+            ],
+        },
+        {
+            "version": "3.1.0",
+            "date": "2026-12-20",
+            "title": "Live In-App Android Device Settings Editor",
+            "items": [
+                "Added full live Android Device Settings panel right inside the Argo Windows app (no need to touch the phone).",
+                "Toggle Wi-Fi, Bluetooth, Mobile Data, Airplane Mode, GPS, Developer Mode, Wireless Debugging, Auto Brightness, Auto Rotate, and Auto Time live.",
+                "Adjust Screen Brightness slider, Screen Timeout, Font Scale, and Animation Speed directly from Windows.",
+                "Single-command ADB settings fetch (GET/PUT /api/devices/{id}/system-settings) with telemetry fallback when ADB is offline.",
+            ],
+        },
+        {
+            "version": "3.0.0",
+            "date": "2026-12-20",
+            "title": "Argo Rebrand, Google Material 3 Expressive, Themes, Fonts & Android Redesign",
+            "items": [
+                "Renamed PC Controller, Desktop shortcut, Tray icon, and Android app to Argo with new Orbital A logo (+ 8 logo choices).",
+                "Upgraded both PC Controller and Android app to Google Material 3 Expressive (24px tonal containers, vibrant dynamic colors, pill controls).",
+                "Added Font Picker (Google Sans / Plus Jakarta Sans, Inter, Outfit, DM Sans, Roboto, JetBrains Mono) + 6 Dynamic Multi-Color Themes + Dark/Light Mode in Settings.",
+                "After Unlock now automatically opens the Android Home Screen (ADB KEYCODE_HOME + Accessibility GLOBAL_ACTION_HOME).",
+                "Removed left-side checkbox next to device names for a cleaner sidebar list.",
+                "Fixed Device System Settings opener with instant ADB am start fallback (works reliably on Xiaomi HyperOS).",
+                "Added smooth click-to-expand animated accordions on Changelog, Mobile Info, Permissions, and System Logs.",
+            ],
+        },
+        {
+            "version": "2.2.0",
+            "date": "2026-12-20",
+            "title": "Social/WhatsApp Inbox, APK Installer, SMS Actions, Device & APK Settings",
+            "items": [
+                "Fixed search icon overlapping placeholder text (CSS specificity override) and audited all input/badge/row overlaps.",
+                "Added WhatsApp & Social App Messages inbox (Telegram, Instagram, Messenger, Signal, Snapchat, Gmail, etc.) with real-time live streaming.",
+                "Added SMS checkboxes, Select All, Mark Read, Mark All Read, Delete Selected, and Delete All (with ADB fallback when attached).",
+                "Added Push Missing Permissions alongside Push All Permissions.",
+                "Added one-click Load Everything button on Dashboard plus continuous realtime sync.",
+                "Added remote APK Installer (upload & silent install via ADB or push to phone) and dedicated Device & APK Settings tab.",
+                "Upgraded button & search focus animations with crisp spring feedback.",
+            ],
+        },
+        {
+            "version": "2.1.0",
+            "date": "2026-12-20",
+            "title": "Live Animated Device Card, Dedicated Screen Tab, SMS Table & App Icons",
+            "items": [
+                "Moved Live Screen Mirror to its own dedicated Screen tab and replaced Dashboard hero with a live animated mobile device showcase.",
+                "Replaced Dashboard Quick Controls with rich Mobile Info & Specs (Battery health/temp/voltage, SIM carriers, Storage, RAM, Android/SDK, Security Patch, Uptime, GPS/Developer/Wireless ADB states).",
+                "Upgraded Left Sidebar Quick Actions with live toggles: Lock/Unlock, GPS ON/OFF, Ring ON/OFF, Vibrate ON/OFF, Developer Mode ON/OFF, and Wireless Debugging ON/OFF.",
+                "Redesigned Messages page into a clean Seen/Unread status table with All / Unread / Read filter pills and unread badge count.",
+                "Upgraded Installed Apps Launcher to display real Android app icons, app name, and package subtext with one-click Open.",
+            ],
+        },
+        {
+            "version": "2.0.2",
+            "date": "2026-12-20",
+            "title": "Saved Passcode Unlock, Action Stop Button & Overlap Fixes",
+            "items": [
+                "Added per-device Saved Passcode storage (masked, redacted from audit logs) and one-click Unlock Phone via ADB + Accessibility.",
+                "Added prominent Stop Action button to immediately stop ringing, screen streaming, video recording, and torch.",
+                "Fixed header, segmented tab bar, phone bezel placeholder, device row, and list row overlapping across window sizes.",
+            ],
+        },
+        {
+            "version": "2.0.1",
+            "date": "2026-12-20",
+            "title": "Live GPS Interval Selector (1s / 5s / 10s / Custom) & Stop Tracking",
+            "items": [
+                "Added instant Live Location interval pills: 1s, 5s, 10s, and Custom (1–3600s) right inside the Live Location page.",
+                "Added one-click Stop Tracking / Start Tracking control persisted on both Android Agent and PC Controller.",
+                "Relaxed minimum GPS update interval from 3s to 1s across Android AgentPrefs, LocationTracker, and FastAPI settings.",
+                "Added live tracking state and current interval telemetry badges (location_tracking & location_interval_sec).",
+            ],
+        },
+        {
+            "version": "2.0.0",
+            "date": "2026-12-20",
+            "title": "Apple Porcelain Daylight Redesign & D-argo Rebrand",
+            "items": [
+                "Complete UI/UX overhaul to Option 02 — Apple Porcelain Daylight with 120fps GPU-composited motion & smooth scrolling.",
+                "Clean dedicated pages: Dashboard (useful daily controls only), Live Location, Photos & Files, Messages, Permissions, and Settings.",
+                "New Apple Photos–style Media Gallery with full-screen Photo & Video Lightbox Preview and one-click Download to PC.",
+                "Added Remote Permission Push endpoint with ADB auto-grant fallback (runtime permissions + system GPS switch).",
+                "Fixed Live GPS diagnostics: detects when Android system location_mode is OFF and upgrades LocationTracker to Fused + getCurrentLocation.",
+                "Added dedicated Settings page featuring creator credits (Pramod Kumar Kohli / Ronnie), version info, changelog, and live activity log viewer.",
+                "Removed PC sign-in screen via localhost-only auto-session (Cloudflare Tunnel requests remain blocked with HTTP 403).",
+                "Renamed desktop app, window, tray, and Desktop shortcut to D-argo.",
+            ],
+        },
+        {
+            "version": "1.0.0",
+            "date": "2026-12-10",
+            "title": "Initial Multi-Device Fleet Controller Release",
+            "items": [
+                "FastAPI + WebSocket real-time relay server wrapped in pywebview with Windows tray support.",
+                "One-time QR & 6-digit pairing over Wi-Fi and automatic Cloudflare Tunnel (4G/5G).",
+                "Encrypted ntfy.sh endpoint auto-discovery and SQLite persistence for devices, GPS trails, and command logs.",
+                "Remote touch/swipe/keys, Accessibility UI tree, MediaProjection screen mirror, SMS, Camera, File Manager, and Device Admin/Owner MDM.",
+            ],
+        },
+    ]
+
+    def _find_adb() -> str | None:
+        env_adb = shutil.which("adb")
+        if env_adb:
+            return env_adb
+        candidates = [
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk" / "platform-tools" / "adb.exe",
+            Path(r"C:\platform-tools\adb.exe"),
+        ]
+        for c in candidates:
+            if c.exists():
+                return str(c)
+        return None
+
+    def _run_adb(adb_exe: str, args: list[str], timeout: float = 6.0) -> tuple[int, str]:
+        try:
+            res = subprocess.run(
+                [adb_exe, *args],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            return res.returncode, (res.stdout + res.stderr).strip()
+        except Exception as exc:
+            return 1, str(exc)
+
+    @app.get("/api/app/info")
+    def app_info(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        log_path = get_data_dir() / "desktop.log"
+        log_lines: list[str] = []
+        if log_path.exists():
+            try:
+                raw_lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()
+                log_lines = raw_lines[-120:]
+            except Exception:
+                log_lines = []
+        return {
+            "name": "Argo",
+            "version": APP_VERSION,
+            "creator": APP_CREATOR,
+            "platform": "Windows PC Controller + Android Companion Agent",
+            "changelog": APP_CHANGELOG,
+            "adb_available": _find_adb() is not None,
+            "logs": log_lines,
+        }
+
+    @app.post("/api/devices/{device_id}/permissions/push")
+    async def push_device_permissions(
+        device_id: str,
+        payload: dict[str, Any] | None = None,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        body = payload or {}
+        perm_key = str(body.get("permission") or "all").strip().lower()
+        only_missing = bool(body.get("only_missing", False))
+        caps = device.get("capabilities") or {}
+        if isinstance(caps, str):
+            try:
+                caps = json.loads(caps)
+            except Exception:
+                caps = {}
+        enable_gps = bool(body.get("enable_gps", perm_key in ("all", "location", "gps") and (not only_missing or not caps.get("gps_enabled"))))
+
+        pkg = "com.fleet.controller"
+        results: list[dict[str, Any]] = []
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            grant_map = {
+                "location": [
+                    "android.permission.ACCESS_FINE_LOCATION",
+                    "android.permission.ACCESS_COARSE_LOCATION",
+                    "android.permission.ACCESS_BACKGROUND_LOCATION",
+                ],
+                "sms": [
+                    "android.permission.READ_SMS",
+                    "android.permission.SEND_SMS",
+                    "android.permission.READ_CONTACTS",
+                ],
+                "media": [
+                    "android.permission.READ_MEDIA_IMAGES",
+                    "android.permission.READ_MEDIA_VIDEO",
+                    "android.permission.READ_MEDIA_AUDIO",
+                    "android.permission.READ_EXTERNAL_STORAGE",
+                ],
+                "camera": [
+                    "android.permission.CAMERA",
+                    "android.permission.RECORD_AUDIO",
+                ],
+                "notifications": [
+                    "android.permission.POST_NOTIFICATIONS",
+                ],
+            }
+            keys_to_grant = list(grant_map.keys()) if perm_key == "all" else ([perm_key] if perm_key in grant_map else [])
+            if only_missing and perm_key == "all":
+                keys_to_grant = [k for k in keys_to_grant if not caps.get(k)]
+            for k in keys_to_grant:
+                for p in grant_map[k]:
+                    rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pm", "grant", pkg, p])
+                    results.append({"permission": p, "ok": rc == 0, "via": "adb", "detail": msg or "granted"})
+
+            if perm_key in ("all", "all_files") and (not only_missing or not caps.get("all_files")):
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "appops", "set", pkg, "MANAGE_EXTERNAL_STORAGE", "allow"])
+                results.append({"permission": "MANAGE_EXTERNAL_STORAGE", "ok": rc == 0, "via": "adb", "detail": msg or "allowed"})
+
+            # Always grant background launch + secure settings so apps/calls/URLs/toggles work on 4G/5G too
+            if perm_key in ("all", "overlay", "system"):
+                rc_ov, msg_ov = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "appops", "set", pkg, "SYSTEM_ALERT_WINDOW", "allow"])
+                results.append({"permission": "SYSTEM_ALERT_WINDOW (Background Launch)", "ok": rc_ov == 0, "via": "adb", "detail": msg_ov or "allowed"})
+                rc_ws, msg_ws = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pm", "grant", pkg, "android.permission.WRITE_SECURE_SETTINGS"])
+                results.append({"permission": "WRITE_SECURE_SETTINGS", "ok": rc_ws == 0, "via": "adb", "detail": msg_ws or "granted"})
+                rc_ps, msg_ps = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pm", "grant", pkg, "android.permission.READ_PHONE_STATE"])
+                results.append({"permission": "READ_PHONE_STATE (SIM Info)", "ok": rc_ps == 0, "via": "adb", "detail": msg_ps or "granted"})
+
+            if perm_key in ("all", "battery", "battery_exempt") and (not only_missing or not caps.get("battery_exempt")):
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{pkg}"])
+                results.append({"permission": "BATTERY_EXEMPT", "ok": rc == 0, "via": "adb", "detail": msg or "whitelisted"})
+
+            if perm_key in ("all", "accessibility") and (not only_missing or not caps.get("accessibility")):
+                rc, msg = await asyncio.to_thread(
+                    _run_adb,
+                    adb_exe,
+                    ["-s", adb_serial, "shell", "settings", "put", "secure", "enabled_accessibility_services", f"{pkg}/{pkg}.service.RemoteAccessibilityService"],
+                )
+                await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "settings", "put", "secure", "accessibility_enabled", "1"])
+                results.append({"permission": "ACCESSIBILITY_SERVICE", "ok": rc == 0, "via": "adb", "detail": msg or "enabled"})
+
+            if perm_key in ("all", "notifications") and (not only_missing or not caps.get("notifications")):
+                rc, msg = await asyncio.to_thread(
+                    _run_adb,
+                    adb_exe,
+                    ["-s", adb_serial, "shell", "settings", "put", "secure", "enabled_notification_listeners", f"{pkg}/{pkg}.service.AgentNotificationService"],
+                )
+                results.append({"permission": "NOTIFICATION_LISTENER", "ok": rc == 0, "via": "adb", "detail": msg or "enabled"})
+
+            if enable_gps:
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "settings", "put", "secure", "location_mode", "3"])
+                results.append({"permission": "SYSTEM_LOCATION_GPS", "ok": rc == 0, "via": "adb", "detail": msg or "location_mode=3 (High Accuracy)"})
+
+            # Always push a fresh telemetry + GPS check after granting
+            await hub.send_command(owner_id=user["id"], device_id=device_id, command="get_location", params={}, await_ack=False)
+        else:
+            # No ADB attached — ask the Android agent directly to open its permission setup prompt
+            ws_res = await hub.send_command(
+                owner_id=user["id"],
+                device_id=device_id,
+                command="open_permissions",
+                params={"permission": perm_key, "enable_gps": enable_gps},
+                await_ack=False,
+            )
+            results.append({
+                "permission": perm_key,
+                "ok": bool(ws_res.get("ok")),
+                "via": "agent_prompt",
+                "detail": "Sent permission setup prompt to phone (connect ADB for silent auto-grant)" if ws_res.get("ok") else str(ws_res.get("error", "Device offline")),
+            })
+
+        return {
+            "ok": any(r["ok"] for r in results) or bool(adb_serial),
+            "adb_serial": adb_serial,
+            "mode": "adb" if adb_serial else "prompt",
+            "results": results,
+        }
+
+    @app.put("/api/devices/{device_id}/passcode")
+    def save_device_passcode(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        code = str(payload.get("passcode") or "").strip()
+        if not code:
+            raise HTTPException(status_code=400, detail="Passcode cannot be empty")
+        if len(code) > 64:
+            raise HTTPException(status_code=400, detail="Passcode too long")
+        if not db.set_device_passcode(user["id"], device_id, code):
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"ok": True, "has_passcode": True}
+
+    @app.delete("/api/devices/{device_id}/passcode")
+    def clear_device_passcode(
+        device_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not db.set_device_passcode(user["id"], device_id, ""):
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"ok": True, "has_passcode": False}
+
+    @app.post("/api/devices/{device_id}/unlock")
+    async def unlock_device(
+        device_id: str,
+        payload: dict[str, Any] | None = None,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        body = payload or {}
+        passcode = str(body.get("passcode") or "").strip() or db.get_device_passcode(user["id"], device_id)
+        if not passcode:
+            raise HTTPException(status_code=400, detail="No passcode saved for this device")
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            # Wake screen, dismiss non-secure keyguard, swipe up, enter passcode & confirm
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
+            await asyncio.sleep(0.35)
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "wm", "dismiss-keyguard"])
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "swipe", "540", "1950", "540", "520", "240"])
+            await asyncio.sleep(0.45)
+            safe_text = passcode.replace(" ", "%s")
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "text", safe_text])
+            await asyncio.sleep(0.15)
+            rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_ENTER"])
+            await asyncio.sleep(0.55)
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_HOME"])
+            db.add_audit_log(user["id"], device_id, "unlock", {"passcode": "***", "via": "adb"}, "ok" if rc == 0 else "failed")
+            return {"ok": rc == 0, "via": "adb", "adb_serial": adb_serial, "detail": msg or "Unlocked & opened Home screen via ADB"}
+
+        res = await hub.send_command(
+            owner_id=user["id"],
+            device_id=device_id,
+            command="unlock",
+            params={"passcode": passcode},
+            await_ack=False,
+        )
+        return {"ok": bool(res.get("ok")), "via": "agent", "detail": res.get("error") or "Unlock command sent to phone"}
+
+    @app.post("/api/devices/{device_id}/stop-all")
+    async def stop_all_actions(
+        device_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        res = await hub.send_command(
+            owner_id=user["id"],
+            device_id=device_id,
+            command="stop_all",
+            params={},
+            await_ack=False,
+        )
+        return {"ok": bool(res.get("ok")), "detail": res.get("error") or "Stop All sent to device"}
+
+    @app.post("/api/devices/{device_id}/toggle")
+    async def toggle_device_setting(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        setting = str(payload.get("setting") or "").strip().lower()
+        enabled = bool(payload.get("enabled", False))
+        if setting not in ("gps", "developer", "wireless_adb", "ring", "vibrate"):
+            raise HTTPException(status_code=400, detail="Unsupported toggle setting")
+
+        if setting == "ring":
+            res = await hub.send_command(user["id"], device_id, "ring" if enabled else "stop_ring", {}, await_ack=False)
+            return {"ok": bool(res.get("ok")), "via": "agent", "setting": setting, "enabled": enabled}
+
+        if setting == "vibrate":
+            res = await hub.send_command(
+                user["id"],
+                device_id,
+                "vibrate" if enabled else "stop_vibrate",
+                {"duration_ms": 4000} if enabled else {},
+                await_ack=False,
+            )
+            return {"ok": bool(res.get("ok")), "via": "agent", "setting": setting, "enabled": enabled}
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            if setting == "gps":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "settings", "put", "secure", "location_mode", "3" if enabled else "0"])
+            elif setting == "developer":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "settings", "put", "global", "development_settings_enabled", "1" if enabled else "0"])
+            else:
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "settings", "put", "global", "adb_wifi_enabled", "1" if enabled else "0"])
+            await hub.send_command(user["id"], device_id, "ping", {}, await_ack=False, skip_audit=True)
+            return {"ok": rc == 0, "via": "adb", "adb_serial": adb_serial, "setting": setting, "enabled": enabled, "detail": msg}
+
+        res = await hub.send_command(user["id"], device_id, "set_system_toggle", {"setting": setting, "enabled": enabled}, await_ack=False)
+        return {"ok": bool(res.get("ok")), "via": "agent", "setting": setting, "enabled": enabled, "detail": res.get("error")}
+
+    @app.post("/api/devices/{device_id}/install-apk")
+    async def install_apk_to_device(
+        device_id: str,
+        file: UploadFile = File(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        orig_name = Path(file.filename or "app.apk").name
+        if not orig_name.lower().endswith(".apk"):
+            raise HTTPException(status_code=400, detail="Only .apk files can be installed")
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", orig_name).strip() or "app.apk"
+        transfer_id = secrets.token_hex(12)
+        dest = outbox_dir / f"{transfer_id}_{safe_name}"
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "install", "-r", "-g", str(dest)], 120.0)
+            if rc != 0:
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "install", "-r", str(dest)], 120.0)
+            db.add_audit_log(user["id"], device_id, "install_apk", {"filename": safe_name, "via": "adb"}, "ok" if rc == 0 else "error")
+            return {"ok": rc == 0, "via": "adb", "adb_serial": adb_serial, "filename": safe_name, "detail": msg}
+
+        outbox_registry[transfer_id] = {
+            "device_id": device_id,
+            "filename": safe_name,
+            "path": str(dest),
+            "size": dest.stat().st_size,
+        }
+        res = await hub.send_command(
+            owner_id=user["id"],
+            device_id=device_id,
+            command="download_file",
+            params={"transfer_id": transfer_id, "filename": safe_name, "target_dir": "/storage/emulated/0/Download"},
+            await_ack=False,
+        )
+        return {
+            "ok": bool(res.get("ok")),
+            "via": "download",
+            "filename": safe_name,
+            "detail": "Uploaded to Download folder (connect ADB for silent auto-install)" if res.get("ok") else str(res.get("error")),
+        }
+
+    @app.post("/api/devices/{device_id}/sms/action")
+    async def sms_action(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        action = str(payload.get("action") or "").strip().lower()
+        ids = [str(x).strip() for x in (payload.get("ids") or []) if str(x).strip().isdigit()]
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            if action == "mark_read" and ids:
+                for i in ids:
+                    await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "content", "update", "--uri", f"content://sms/{i}", "--bind", "read:i:1", "--bind", "seen:i:1"])
+                return {"ok": True, "via": "adb", "detail": f"Marked {len(ids)} message(s) read"}
+            if action == "mark_all_read":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "content", "update", "--uri", "content://sms/inbox", "--bind", "read:i:1", "--bind", "seen:i:1", "--where", "read=0"])
+                return {"ok": rc == 0, "via": "adb", "detail": msg or "All inbox messages marked read"}
+            if action == "delete" and ids:
+                for i in ids:
+                    await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "content", "delete", "--uri", f"content://sms/{i}"])
+                return {"ok": True, "via": "adb", "detail": f"Deleted {len(ids)} message(s)"}
+            if action == "delete_all":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "content", "delete", "--uri", "content://sms"])
+                return {"ok": rc == 0, "via": "adb", "detail": msg or "All SMS deleted"}
+
+        cmd_map = {
+            "mark_read": ("mark_sms_read", {"ids": ids}),
+            "mark_all_read": ("mark_all_sms_read", {}),
+            "delete": ("delete_sms", {"ids": ids}),
+            "delete_all": ("delete_all_sms", {}),
+        }
+        if action not in cmd_map:
+            raise HTTPException(status_code=400, detail="Unsupported SMS action")
+        cmd_name, cmd_params = cmd_map[action]
+        res = await hub.send_command(user["id"], device_id, cmd_name, cmd_params, await_ack=False)
+        return {"ok": bool(res.get("ok")), "via": "agent", "detail": res.get("error") or f"Sent {cmd_name}"}
+
+    @app.post("/api/devices/{device_id}/open-settings")
+    async def open_device_settings(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        section = str(payload.get("section") or "main").strip().lower()
+        action_map = {
+            "main": "android.settings.SETTINGS",
+            "wifi": "android.settings.WIFI_SETTINGS",
+            "bluetooth": "android.settings.BLUETOOTH_SETTINGS",
+            "display": "android.settings.DISPLAY_SETTINGS",
+            "sound": "android.settings.SOUND_SETTINGS",
+            "location": "android.settings.LOCATION_SOURCE_SETTINGS",
+            "gps": "android.settings.LOCATION_SOURCE_SETTINGS",
+            "developer": "android.settings.APPLICATION_DEVELOPMENT_SETTINGS",
+            "accessibility": "android.settings.ACCESSIBILITY_SETTINGS",
+            "notifications": "android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS",
+            "battery": "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS",
+            "storage": "android.settings.INTERNAL_STORAGE_SETTINGS",
+            "apps": "android.settings.APPLICATION_SETTINGS",
+        }
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+        if adb_exe and adb_serial:
+            if section == "app_info":
+                rc, msg = await asyncio.to_thread(
+                    _run_adb, adb_exe,
+                    ["-s", adb_serial, "shell", "am", "start", "-a", "android.settings.APPLICATION_DETAILS_SETTINGS", "-d", "package:com.fleet.controller"]
+                )
+            else:
+                intent_act = action_map.get(section, "android.settings.SETTINGS")
+                rc, msg = await asyncio.to_thread(
+                    _run_adb, adb_exe,
+                    ["-s", adb_serial, "shell", "am", "start", "-a", intent_act]
+                )
+            return {"ok": rc == 0, "via": "adb", "adb_serial": adb_serial, "detail": f"Opened {section} settings via ADB" if rc == 0 else msg}
+        res = await hub.send_command(user["id"], device_id, "open_system_settings", {"section": section}, await_ack=False)
+        return {"ok": bool(res.get("ok")), "via": "agent", "detail": res.get("error") or f"Opening {section} settings"}
+
+    @app.get("/api/devices/{device_id}/system-settings")
+    async def get_live_system_settings(
+        device_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        tel = device.get("last_telemetry") or {}
+        if isinstance(tel, str):
+            try:
+                tel = json.loads(tel)
+            except Exception:
+                tel = {}
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if not (adb_exe and adb_serial):
+            return {
+                "ok": True,
+                "source": "telemetry",
+                "adb_serial": None,
+                "settings": {
+                    "wifi_on": tel.get("network_type") == "Wi-Fi",
+                    "gps_enabled": bool(tel.get("gps_enabled", False)),
+                    "developer_enabled": bool(tel.get("developer_enabled", False)),
+                    "wireless_adb_enabled": bool(tel.get("wireless_adb_enabled", False)),
+                },
+                "note": "Connect USB or Wireless Debugging (ADB) to read & adjust all live Android system settings.",
+            }
+
+        # Single fast shell invocation to fetch every key cleanly
+        script = (
+            "echo wifi_on=$(settings get global wifi_on);"
+            "echo bluetooth_on=$(settings get global bluetooth_on);"
+            "echo mobile_data=$(settings get global mobile_data);"
+            "echo airplane_mode_on=$(settings get global airplane_mode_on);"
+            "echo development_settings_enabled=$(settings get global development_settings_enabled);"
+            "echo adb_wifi_enabled=$(settings get global adb_wifi_enabled);"
+            "echo auto_time=$(settings get global auto_time);"
+            "echo animator_duration_scale=$(settings get global animator_duration_scale);"
+            "echo screen_brightness=$(settings get system screen_brightness);"
+            "echo screen_brightness_mode=$(settings get system screen_brightness_mode);"
+            "echo screen_off_timeout=$(settings get system screen_off_timeout);"
+            "echo accelerometer_rotation=$(settings get system accelerometer_rotation);"
+            "echo font_scale=$(settings get system font_scale);"
+            "echo location_mode=$(settings get secure location_mode);"
+            "echo device_name=$(settings get global device_name);"
+            "echo android_ver=$(getprop ro.build.version.release);"
+            "echo build_id=$(getprop ro.build.display.id)"
+        )
+        rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", script], 10.0)
+        kv: dict[str, str] = {}
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                val = v.strip()
+                kv[k.strip()] = "" if val == "null" else val
+
+        def _as_bool(k: str) -> bool:
+            return kv.get(k, "0") not in ("0", "", "false")
+
+        def _as_int(k: str, default: int) -> int:
+            try:
+                return int(float(kv.get(k, "")))
+            except Exception:
+                return default
+
+        def _as_float(k: str, default: float) -> float:
+            try:
+                return float(kv.get(k, ""))
+            except Exception:
+                return default
+
+        return {
+            "ok": rc == 0,
+            "source": "adb",
+            "adb_serial": adb_serial,
+            "settings": {
+                "wifi_on": _as_bool("wifi_on"),
+                "bluetooth_on": _as_bool("bluetooth_on"),
+                "mobile_data": _as_bool("mobile_data"),
+                "airplane_mode_on": _as_bool("airplane_mode_on"),
+                "gps_enabled": _as_int("location_mode", 0) > 0,
+                "location_mode": _as_int("location_mode", 0),
+                "developer_enabled": _as_bool("development_settings_enabled"),
+                "wireless_adb_enabled": _as_bool("adb_wifi_enabled"),
+                "auto_time": _as_bool("auto_time"),
+                "animator_duration_scale": _as_float("animator_duration_scale", 1.0),
+                "screen_brightness": _as_int("screen_brightness", 128),
+                "auto_brightness": _as_bool("screen_brightness_mode"),
+                "screen_off_timeout": _as_int("screen_off_timeout", 60000),
+                "auto_rotate": _as_bool("accelerometer_rotation"),
+                "font_scale": _as_float("font_scale", 1.0),
+                "device_name": kv.get("device_name") or device.get("name") or "",
+                "android_ver": kv.get("android_ver") or device.get("android_version") or "",
+                "build_id": kv.get("build_id") or "",
+            },
+        }
+
+    @app.put("/api/devices/{device_id}/system-settings")
+    async def update_live_system_setting(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        key = str(payload.get("key") or "").strip().lower()
+        value = payload.get("value")
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if not (adb_exe and adb_serial):
+            if key in ("gps", "developer", "wireless_adb"):
+                res = await hub.send_command(user["id"], device_id, "set_system_toggle", {"setting": key, "enabled": bool(value)}, await_ack=False)
+                return {"ok": bool(res.get("ok")), "via": "agent", "key": key, "value": value, "detail": res.get("error")}
+            raise HTTPException(status_code=409, detail="ADB connection required to modify this Android system setting")
+
+        def _b(v: Any) -> str:
+            return "1" if bool(v) else "0"
+
+        cmds: list[list[str]] = []
+        if key == "wifi":
+            cmds.append(["svc", "wifi", "enable" if bool(value) else "disable"])
+        elif key == "bluetooth":
+            cmds.append(["svc", "bluetooth", "enable" if bool(value) else "disable"])
+        elif key == "mobile_data":
+            cmds.append(["svc", "data", "enable" if bool(value) else "disable"])
+        elif key == "airplane":
+            cmds.append(["settings", "put", "global", "airplane_mode_on", _b(value)])
+            cmds.append(["am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true" if bool(value) else "false"])
+        elif key == "gps":
+            cmds.append(["settings", "put", "secure", "location_mode", "3" if bool(value) else "0"])
+        elif key == "developer":
+            cmds.append(["settings", "put", "global", "development_settings_enabled", _b(value)])
+        elif key == "wireless_adb":
+            cmds.append(["settings", "put", "global", "adb_wifi_enabled", _b(value)])
+        elif key == "auto_time":
+            cmds.append(["settings", "put", "global", "auto_time", _b(value)])
+        elif key == "auto_brightness":
+            cmds.append(["settings", "put", "system", "screen_brightness_mode", _b(value)])
+        elif key == "brightness":
+            lvl = max(1, min(255, int(value)))
+            cmds.append(["settings", "put", "system", "screen_brightness", str(lvl)])
+        elif key == "screen_off_timeout":
+            ms = max(15000, min(1800000, int(value)))
+            cmds.append(["settings", "put", "system", "screen_off_timeout", str(ms)])
+        elif key == "auto_rotate":
+            cmds.append(["settings", "put", "system", "accelerometer_rotation", _b(value)])
+        elif key == "font_scale":
+            fs = max(0.85, min(1.5, float(value)))
+            cmds.append(["settings", "put", "system", "font_scale", f"{fs:.2f}"])
+        elif key == "animator_scale":
+            sc = max(0.0, min(2.0, float(value)))
+            cmds.append(["settings", "put", "global", "animator_duration_scale", str(sc)])
+            cmds.append(["settings", "put", "global", "transition_animation_scale", str(sc)])
+            cmds.append(["settings", "put", "global", "window_animation_scale", str(sc)])
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported setting key: {key}")
+
+        last_rc = 0
+        last_msg = ""
+        for c in cmds:
+            rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", *c], 8.0)
+            last_rc = rc
+            if msg:
+                last_msg = msg
+        return {"ok": last_rc == 0, "via": "adb", "adb_serial": adb_serial, "key": key, "value": value, "detail": last_msg or f"Updated {key}"}
+
+    @app.post("/api/devices/{device_id}/action")
+    async def run_device_action_smart(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Run launch_app, dial, or open_url via ADB when available (bypasses HyperOS background block) else agent WS."""
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        action = str(payload.get("action") or "").strip().lower()
+        params = payload.get("params") or {}
+
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            code, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if code == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+
+        if adb_exe and adb_serial:
+            if action == "launch_app":
+                pkg = str(params.get("package") or "").strip()
+                if not pkg:
+                    raise HTTPException(status_code=400, detail="Missing package name")
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"])
+                return {"ok": rc == 0, "via": "adb", "detail": f"Launched {pkg}" if rc == 0 else msg}
+            if action == "dial":
+                num = str(params.get("number") or "").strip().replace(" ", "")
+                if not num:
+                    raise HTTPException(status_code=400, detail="Missing phone number")
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "am", "start", "-a", "android.intent.action.CALL", "-d", f"tel:{num}"])
+                if rc != 0:
+                    rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "am", "start", "-a", "android.intent.action.DIAL", "-d", f"tel:{num}"])
+                return {"ok": rc == 0, "via": "adb", "detail": f"Calling {num}" if rc == 0 else msg}
+            if action == "open_url":
+                url = str(params.get("url") or "").strip()
+                if not url:
+                    raise HTTPException(status_code=400, detail="Missing URL")
+                if not (url.startswith("http://") or url.startswith("https://")):
+                    url = "https://" + url
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", url])
+                return {"ok": rc == 0, "via": "adb", "detail": f"Opened {url} in default browser" if rc == 0 else msg}
+
+        res = await hub.send_command(user["id"], device_id, action, params, await_ack=False)
+        return {"ok": bool(res.get("ok")), "via": "agent", "detail": res.get("error") or f"Sent {action} to phone"}
+
+    @app.get("/api/auth/me")
+    def auth_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {"user": user}
+
+    @app.get("/api/settings")
+    def get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        settings = load_settings()
+        port = settings.get("port", 8765)
+        return {
+            "public_url": settings.get("public_url", ""),
+            "effective_url": _effective_server_url(),
+            "cloudflare_tunnel_token": settings.get("cloudflare_tunnel_token", ""),
+            "auto_tunnel": settings.get("auto_tunnel", True),
+            "location_interval_sec": settings.get("location_interval_sec", 10),
+            "local_urls": [f"http://{ip}:{port}" for ip in get_local_ips()],
+            "tunnel": tunnel.status(),
+        }
+
+    @app.put("/api/settings")
+    def update_settings(req: SettingsUpdateRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        clean_url = req.public_url.strip().rstrip("/")
+        saved = save_settings(
+            {
+                "public_url": clean_url,
+                "cloudflare_tunnel_token": req.cloudflare_tunnel_token.strip(),
+                "auto_tunnel": req.auto_tunnel,
+                "location_interval_sec": req.location_interval_sec,
+            }
+        )
+        if req.auto_tunnel and os.environ.get("FLEET_DISABLE_TUNNEL") != "1":
+            tunnel.start(req.cloudflare_tunnel_token.strip(), clean_url)
+        elif not req.auto_tunnel:
+            tunnel.stop()
+        saved["tunnel"] = tunnel.status()
+        return saved
+
+    @app.get("/api/tunnel/status")
+    def tunnel_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return tunnel.status()
+
+    @app.post("/api/tunnel/restart")
+    def tunnel_restart(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return tunnel.start()
+
+    @app.post("/api/pairing/create")
+    def create_pairing(req: CreatePairingRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        pairing = db.create_pairing_code(user["id"], req.device_label)
+        settings = load_settings()
+        server_url = _effective_server_url()
+        qr_payload = json.dumps(
+            {
+                "server_url": server_url,
+                "code": pairing["code"],
+                "email": user["email"],
+            }
+        )
+        return {
+            "code": pairing["code"],
+            "expires_at": pairing["expires_at"],
+            "server_url": server_url,
+            "tunnel": tunnel.status(),
+            "local_urls": [f"http://{ip}:{settings.get('port', 8765)}" for ip in get_local_ips()],
+            "qr_payload": qr_payload,
+            "qr_base64": _generate_qr_base64(qr_payload),
+        }
+
+    @app.post("/api/pairing/redeem")
+    def redeem_pairing(req: RedeemPairingRequest) -> dict[str, Any]:
+        pairing = db.consume_pairing_code(req.code)
+        if not pairing:
+            raise HTTPException(status_code=400, detail="Invalid or expired pairing code")
+        owner = db.get_user_by_id(pairing["owner_id"])
+        if not owner:
+            raise HTTPException(status_code=400, detail="Owner account not found")
+        label = pairing.get("device_label") or req.device_name
+        device = db.upsert_device(
+            owner_id=owner["id"],
+            name=label,
+            model=req.model,
+            manufacturer=req.manufacturer,
+            android_version=req.android_version,
+            device_id=req.device_id,
+        )
+        device_token = create_token(
+            {
+                "sub": device["id"],
+                "owner_id": owner["id"],
+                "tv": device["token_version"],
+                "role": "device",
+            },
+            expires_in_sec=None,
+        )
+        if tunnel.public_url and os.environ.get("FLEET_DISABLE_TUNNEL") != "1":
+            local_urls = [f"http://{ip}:{port_num}" for ip in get_local_ips()]
+            publish_endpoint(owner.get("discovery_secret", ""), tunnel.public_url, local_urls)
+        return {
+            "device_id": device["id"],
+            "device_name": device["name"],
+            "device_token": device_token,
+            "owner_email": owner["email"],
+            "discovery_secret": owner.get("discovery_secret", ""),
+            "local_urls": [f"http://{ip}:{load_settings().get('port', 8765)}" for ip in get_local_ips()],
+        }
+
+    @app.post("/api/device/login-pair")
+    def device_login_pair(req: DirectLoginPairRequest) -> dict[str, Any]:
+        user = db.get_user_by_email(req.email)
+        if not user or not verify_password(req.password, user["password_hash"]):
+            raise HTTPException(status_code=401, detail="Invalid email or password")
+        device = db.upsert_device(
+            owner_id=user["id"],
+            name=req.device_name,
+            model=req.model,
+            manufacturer=req.manufacturer,
+            android_version=req.android_version,
+            device_id=req.device_id,
+        )
+        device_token = create_token(
+            {
+                "sub": device["id"],
+                "owner_id": user["id"],
+                "tv": device["token_version"],
+                "role": "device",
+            },
+            expires_in_sec=None,
+        )
+        if tunnel.public_url and os.environ.get("FLEET_DISABLE_TUNNEL") != "1":
+            local_urls = [f"http://{ip}:{port_num}" for ip in get_local_ips()]
+            publish_endpoint(owner.get("discovery_secret", ""), tunnel.public_url, local_urls)
+        if tunnel.public_url and os.environ.get("FLEET_DISABLE_TUNNEL") != "1":
+            local_urls = [f"http://{ip}:{port_num}" for ip in get_local_ips()]
+            publish_endpoint(user.get("discovery_secret", ""), tunnel.public_url, local_urls)
+        return {
+            "device_id": device["id"],
+            "device_name": device["name"],
+            "device_token": device_token,
+            "owner_email": user["email"],
+            "discovery_secret": user.get("discovery_secret", ""),
+            "local_urls": [f"http://{ip}:{load_settings().get('port', 8765)}" for ip in get_local_ips()],
+        }
+
+    @app.get("/api/devices")
+    def list_devices(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        devices = db.list_devices(user["id"])
+        for d in devices:
+            d["online"] = hub.is_online(d["id"])
+        return {"devices": devices}
+
+    @app.patch("/api/devices/{device_id}")
+    def rename_device(
+        device_id: str,
+        req: RenameDeviceRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not db.rename_device(user["id"], device_id, req.name):
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"ok": True}
+
+    @app.delete("/api/devices/{device_id}")
+    async def delete_device(device_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        deleted = db.delete_device(user["id"], device_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Device not found")
+        await hub.disconnect_device(device_id, reason="Unpaired by owner")
+        return {"ok": True}
+
+    @app.get("/api/devices/{device_id}/locations")
+    def device_locations(
+        device_id: str,
+        limit: int = Query(default=100, ge=1, le=1000),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"locations": db.get_location_history(device_id, limit=limit)}
+
+    @app.get("/api/devices/{device_id}/logs")
+    def device_logs(
+        device_id: str,
+        limit: int = Query(default=50, ge=1, le=500),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"logs": db.get_audit_logs(user["id"], device_id=device_id, limit=limit)}
+
+    @app.post("/api/devices/{device_id}/command")
+    async def run_device_command(
+        device_id: str,
+        req: CommandRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> JSONResponse:
+        res = await hub.send_command(
+            owner_id=user["id"],
+            device_id=device_id,
+            command=req.command,
+            params=req.params,
+            await_ack=req.await_ack,
+        )
+        status = 200 if res.get("ok") else 409
+        return JSONResponse(res, status_code=status)
+
+    @app.post("/api/devices/broadcast")
+    async def broadcast_command(
+        req: BroadcastCommandRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return await hub.broadcast_command(
+            owner_id=user["id"],
+            device_ids=req.device_ids,
+            command=req.command,
+            params=req.params,
+        )
+
+    @app.post("/api/device/upload")
+    async def device_upload(
+        file: UploadFile = File(...),
+        kind: str = Form(default="file"),
+        token: str | None = Query(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        device = _authenticate_device(authorization, token)
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", Path(file.filename or "upload.bin").name).strip() or "upload.bin"
+        transfer_id = secrets.token_hex(12)
+        dest = transfers_dir / f"{transfer_id}_{safe_name}"
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        size = dest.stat().st_size
+        meta = {
+            "transfer_id": transfer_id,
+            "owner_id": device["owner_id"],
+            "device_id": device["id"],
+            "filename": safe_name,
+            "mime": file.content_type or "application/octet-stream",
+            "kind": kind,
+            "size": size,
+            "path": str(dest),
+            "created_at": int(time.time()),
+        }
+        transfer_registry[transfer_id] = meta
+        await hub.broadcast_to_owner(
+            device["owner_id"],
+            {
+                "type": "file_ready",
+                "device_id": device["id"],
+                "transfer_id": transfer_id,
+                "filename": safe_name,
+                "mime": meta["mime"],
+                "kind": kind,
+                "size": size,
+                "url": f"/api/transfers/{transfer_id}",
+            },
+        )
+        return {"ok": True, "transfer_id": transfer_id, "size": size}
+
+    @app.get("/api/transfers/{transfer_id}")
+    def get_transfer(
+        transfer_id: str,
+        download: bool = Query(default=False),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> FileResponse:
+        meta = transfer_registry.get(transfer_id)
+        if not meta or meta["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Transfer not found")
+        path = Path(meta["path"])
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="File missing")
+        headers = {"Content-Disposition": f'attachment; filename="{meta["filename"]}"'} if download else {}
+        return FileResponse(path, media_type=meta["mime"], headers=headers)
+
+    @app.post("/api/devices/{device_id}/upload-to-device")
+    async def upload_to_device(
+        device_id: str,
+        file: UploadFile = File(...),
+        target_dir: str = Form(default="/storage/emulated/0/Download"),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", Path(file.filename or "shared_file").name).strip() or "shared_file"
+        transfer_id = secrets.token_hex(12)
+        dest = outbox_dir / f"{transfer_id}_{safe_name}"
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        outbox_registry[transfer_id] = {
+            "device_id": device_id,
+            "filename": safe_name,
+            "path": str(dest),
+            "size": dest.stat().st_size,
+        }
+        res = await hub.send_command(
+            owner_id=user["id"],
+            device_id=device_id,
+            command="download_file",
+            params={
+                "transfer_id": transfer_id,
+                "filename": safe_name,
+                "target_dir": target_dir.strip() or "/storage/emulated/0/Download",
+            },
+        )
+        return {"ok": res.get("ok", False), "transfer_id": transfer_id, "dispatch": res}
+
+    @app.get("/api/device/download/{transfer_id}")
+    def device_download_outbox(
+        transfer_id: str,
+        token: str | None = Query(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> FileResponse:
+        device = _authenticate_device(authorization, token)
+        meta = outbox_registry.get(transfer_id)
+        if not meta or meta["device_id"] != device["id"]:
+            raise HTTPException(status_code=404, detail="Outbox file not found")
+        path = Path(meta["path"])
+        if not path.exists():
+            raise HTTPException(status_code=404, detail="File missing")
+        return FileResponse(path, filename=meta["filename"])
+
+    @app.websocket("/ws/device")
+    async def ws_device(websocket: WebSocket) -> None:
+        token = websocket.query_params.get("token") or ""
+        if not token:
+            auth_hdr = websocket.headers.get("authorization") or ""
+            if auth_hdr.lower().startswith("bearer "):
+                token = auth_hdr.split(" ", 1)[1].strip()
+
+        payload = verify_token(token)
+        if not payload or payload.get("role") != "device":
+            await websocket.close(code=4401, reason="Unauthorized device token")
+            return
+
+        device_id = str(payload.get("sub") or "")
+        owner_id = str(payload.get("owner_id") or "")
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != owner_id or device["token_version"] != payload.get("tv"):
+            await websocket.close(code=4403, reason="Device revoked or unknown")
+            return
+
+        await websocket.accept()
+        await hub.register_device(device_id, owner_id, websocket)
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(data, dict):
+                    if data.get("type") == "hello":
+                        await hub.register_device(device_id, owner_id, websocket, hello_info=data)
+                    else:
+                        await hub.handle_device_message(device_id, owner_id, data)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await hub.unregister_device(device_id, owner_id, websocket)
+
+    @app.websocket("/ws/client")
+    async def ws_client(websocket: WebSocket) -> None:
+        token = websocket.query_params.get("token") or ""
+        payload = verify_token(token)
+        if not payload or payload.get("role") != "user":
+            await websocket.close(code=4401, reason="Unauthorized user token")
+            return
+
+        owner_id = str(payload.get("sub") or "")
+        user = db.get_user_by_id(owner_id)
+        if not user:
+            await websocket.close(code=4401, reason="Unknown user")
+            return
+
+        await websocket.accept()
+        hub.register_client(owner_id, websocket)
+
+        # Push initial snapshot of devices and cached frames
+        devices = db.list_devices(owner_id)
+        for d in devices:
+            d["online"] = hub.is_online(d["id"])
+        await websocket.send_json({"type": "snapshot", "devices": devices})
+
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                try:
+                    data = json.loads(raw)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                msg_type = data.get("type")
+                if msg_type == "command":
+                    device_id = str(data.get("device_id") or "")
+                    command = str(data.get("command") or "")
+                    params = data.get("params") or {}
+                    res = await hub.send_command(
+                        owner_id=owner_id,
+                        device_id=device_id,
+                        command=command,
+                        params=params,
+                        await_ack=False,
+                    )
+                    if not res.get("ok"):
+                        await websocket.send_json({"type": "error", "device_id": device_id, "message": res.get("error")})
+                elif msg_type == "request_cached_frame":
+                    device_id = str(data.get("device_id") or "")
+                    dev = db.get_device(device_id)
+                    if dev and dev["owner_id"] == owner_id and device_id in hub.latest_frames:
+                        await websocket.send_json(hub.latest_frames[device_id])
+        except WebSocketDisconnect:
+            pass
+        finally:
+            hub.unregister_client(owner_id, websocket)
+
+    return app
+
+
+app = create_app()

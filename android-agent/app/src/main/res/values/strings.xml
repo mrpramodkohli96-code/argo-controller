@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Argo</string>
+    <string name="accessibility_description">Enables remote touch, swipe, navigation keys, unlock, text input, and UI inspection from your paired Argo PC Controller.</string>
+    <string name="device_admin_description">Enables remote screen lock and enterprise device management policies from your paired Argo PC Controller.</string>
+</resources>

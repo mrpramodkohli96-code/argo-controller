@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Argo — Multi-Device PC Controller</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Roboto:wght@400;500;700&display=swap" rel="stylesheet" />
+  <script>
+    (function(){
+      try {
+        var r = document.documentElement;
+        var t = localStorage.getItem("argo_theme") || localStorage.getItem("dargo_theme");
+        if (t === "light" || t === "dark") r.setAttribute("data-theme", t);
+        var p = localStorage.getItem("argo_palette");
+        if (p) r.setAttribute("data-palette", p);
+        var f = localStorage.getItem("argo_font");
+        if (f) r.setAttribute("data-font", f);
+        var fs = localStorage.getItem("argo_fontsize");
+        if (fs) r.setAttribute("data-fontsize", fs);
+        if (localStorage.getItem("dargo_motion") === "reduced") r.setAttribute("data-motion", "reduced");
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
+</head>
+<body>
+  <div id="app-shell" class="app-shell">
+    <!-- Top Bar (Apple Porcelain Segmented Chrome) -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand-mark argo-logo" aria-hidden="true">
+          <svg viewBox="0 0 120 120" fill="none">
+            <circle cx="60" cy="60" r="42" stroke="rgba(255,255,255,0.32)" stroke-width="6" stroke-dasharray="180 60" stroke-linecap="round"/>
+            <path d="M60 24L88 90H72L66 75H54L48 90H32L60 24Z" fill="#fff"/>
+            <path d="M56.5 62L60 51L63.5 62H56.5Z" fill="var(--accent)"/>
+            <circle cx="88" cy="34" r="9" fill="#7ef0d8"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <strong class="brand-title">Argo</strong>
+          <span class="brand-sub">v3.2</span>
+        </div>
+      </div>
+
+      <nav class="seg-nav" role="tablist" aria-label="D-argo Pages">
+        <span id="stage-tab-indicator" class="seg-indicator" aria-hidden="true"></span>
+        <button type="button" class="stage-tab active" data-tab="control" role="tab" aria-selected="true">Dashboard</button>
+        <button type="button" class="stage-tab" data-tab="screen" role="tab" aria-selected="false">Screen</button>
+        <button type="button" class="stage-tab" data-tab="location" role="tab" aria-selected="false">Live Location</button>
+        <button type="button" class="stage-tab" data-tab="media" role="tab" aria-selected="false">Photos &amp; Files</button>
+        <button type="button" class="stage-tab" data-tab="messages" role="tab" aria-selected="false">Messages</button>
+        <button type="button" class="stage-tab" data-tab="mdm" role="tab" aria-selected="false">Permissions</button>
+        <button type="button" class="stage-tab" data-tab="device-settings" role="tab" aria-selected="false">Device &amp; APK</button>
+        <button type="button" class="stage-tab" data-tab="settings" role="tab" aria-selected="false">Settings</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <span id="ws-status-pill" class="pill pill-offline" title="WebSocket relay status">Offline</span>
+        <span id="tunnel-status-pill" class="pill pill-muted" title="Internet tunnel status">Connecting</span>
+        <button type="button" id="btn-open-pair" class="btn btn-primary btn-pill">+ Pair</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Clean Porcelain Sidebar -->
+      <aside class="sidebar" aria-label="Paired Devices">
+        <div class="sidebar-section">
+          <div class="sidebar-header">
+            <span class="sidebar-label">DEVICES</span>
+            <button type="button" id="btn-refresh-devices" class="icon-btn" title="Refresh devices" aria-label="Refresh devices">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+            </button>
+          </div>
+          <div class="search-field">
+            <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="device-search" placeholder="Search devices..." aria-label="Filter devices" />
+          </div>
+          <div id="device-list" class="device-list" role="listbox" aria-label="Device List"></div>
+        </div>
+
+        <div class="sidebar-section">
+          <span class="sidebar-label">QUICK ACTIONS</span>
+          <div class="sidebar-quick">
+            <div class="side-lock-pair">
+              <button type="button" class="btn btn-secondary btn-sm" data-cmd="lock">Lock</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-side-unlock">Unlock</button>
+            </div>
+            <label class="side-toggle-row">
+              <span>GPS Location</span>
+              <input type="checkbox" class="ios-switch" id="side-toggle-gps" />
+            </label>
+            <label class="side-toggle-row">
+              <span>Ring Alarm</span>
+              <input type="checkbox" class="ios-switch" id="side-toggle-ring" />
+            </label>
+            <label class="side-toggle-row">
+              <span>Vibrate</span>
+              <input type="checkbox" class="ios-switch" id="side-toggle-vibrate" />
+            </label>
+            <label class="side-toggle-row">
+              <span>Developer Mode</span>
+              <input type="checkbox" class="ios-switch" id="side-toggle-dev" />
+            </label>
+            <label class="side-toggle-row">
+              <span>Wireless Debug</span>
+              <input type="checkbox" class="ios-switch" id="side-toggle-wadb" />
+            </label>
+            <button type="button" class="side-action" id="btn-open-broadcast">
+              <span>Broadcast Fleet</span>
+              <span class="kbd">All</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="footer-status">
+            <span id="fleet-pulse-dot" class="pulse-mini"></span>
+            <span id="fleet-online-summary" class="small muted">0 online</span>
+            <span class="fps-badge">120Hz</span>
+          </div>
+          <div class="footer-credit">
+            <strong>Argo v3.2.0</strong>
+            <span>Created by Pramod Kumar Kohli (Ronnie)</span>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Main Smooth 120fps Stage -->
+      <main class="main-stage" id="main-stage">
+        <!-- Empty State (no device paired/selected, shown only on device-dependent tabs) -->
+        <div id="empty-device-state" class="empty-state">
+          <div class="empty-icon-wrap" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+          </div>
+          <h2>Connect your first Android device</h2>
+          <p class="muted empty-copy">Pair once with a QR scan or 6-digit code over Wi-Fi or 4G/5G to control screen, files, messages, and live GPS.</p>
+          <div class="btn-group">
+            <button type="button" id="btn-empty-pair" class="btn btn-primary btn-lg">+ Pair Android Device</button>
+            <button type="button" id="btn-empty-settings" class="btn btn-secondary btn-lg">Open Settings &amp; Info</button>
+          </div>
+        </div>
+
+        <div id="device-workspace" class="device-workspace hidden">
+          <!-- Clean Compact Device Header Bar -->
+          <section id="device-banner" class="device-banner">
+            <div class="device-identity">
+              <div class="device-avatar">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="10" y1="5.5" x2="14" y2="5.5"/><line x1="12" y1="18.2" x2="12.01" y2="18.2"/></svg>
+                <span id="selected-dot" class="status-dot"></span>
+              </div>
+              <div>
+                <div class="title-row">
+                  <h2 id="selected-name">Device</h2>
+                  <span id="selected-online-badge" class="pill pill-offline">Offline</span>
+                  <span id="selected-net-badge" class="pill pill-muted">Unknown Net</span>
+                </div>
+                <p id="selected-meta" class="muted small"></p>
+              </div>
+            </div>
+
+            <div class="telemetry-strip">
+              <div class="metric-chip">
+                <span class="metric-label">Battery</span>
+                <div class="battery-readout">
+                  <strong id="tel-battery" class="tabular">--%</strong>
+                  <span class="battery-bar" aria-hidden="true"><span id="tel-battery-fill"></span></span>
+                </div>
+              </div>
+              <div class="metric-chip">
+                <span class="metric-label">Network</span>
+                <strong id="tel-network">--</strong>
+              </div>
+              <div class="metric-chip">
+                <span class="metric-label">Ringer</span>
+                <strong id="tel-ringer">--</strong>
+              </div>
+              <div class="metric-chip">
+                <span class="metric-label">Last Seen</span>
+                <strong id="tel-seen" class="tabular">--</strong>
+              </div>
+              <div class="banner-actions">
+                <button type="button" id="btn-load-everything" class="btn btn-primary btn-sm" title="Sync telemetry, apps, SMS, social, media, files &amp; GPS">↻ Load Everything</button>
+                <button type="button" id="btn-banner-stop-all" class="btn btn-danger btn-sm" title="Stop ring, screen stream, video recording, and torch">■ Stop Action</button>
+                <button type="button" id="btn-rename-device" class="btn btn-ghost btn-sm">Rename</button>
+                <button type="button" id="btn-unpair-device" class="btn btn-danger btn-sm">Unpair</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 1: DASHBOARD (Animated Device Card + Mobile Info + Apps)
+               ============================================================ -->
+          <section id="tab-control" class="tab-panel active">
+            <div class="dashboard-grid">
+              <!-- Left: Live Animated Mobile Device Showcase -->
+              <div class="card animated-phone-card">
+                <div class="card-header">
+                  <div>
+                    <h3 id="hero-phone-title">Live Device</h3>
+                    <span id="hero-phone-sub" class="muted small">Real-time animated preview</span>
+                  </div>
+                  <button type="button" id="btn-open-screen-tab" class="btn btn-primary btn-sm">Open Screen →</button>
+                </div>
+
+                <div class="hero-stage">
+                  <div class="hero-aura" aria-hidden="true"></div>
+                  <div class="hero-phone" id="hero-phone">
+                    <div class="hero-phone-notch" aria-hidden="true"><span></span></div>
+                    <div class="hero-phone-screen">
+                      <div class="hero-wallpaper" aria-hidden="true"></div>
+                      <div class="hero-status-row">
+                        <span id="hero-sim-text">5G</span>
+                        <span id="hero-bat-top" class="tabular">--%</span>
+                      </div>
+                      <div class="hero-clock-block">
+                        <div id="hero-clock" class="hero-clock tabular">12:00</div>
+                        <div id="hero-date" class="hero-date">Live Sync</div>
+                      </div>
+                      <div class="hero-ring-wrap">
+                        <svg class="hero-bat-ring" viewBox="0 0 110 110" aria-hidden="true">
+                          <circle cx="55" cy="55" r="46" class="ring-track" />
+                          <circle cx="55" cy="55" r="46" class="ring-prog" id="hero-bat-ring-prog" />
+                        </svg>
+                        <div class="hero-ring-label">
+                          <strong id="hero-ring-pct" class="tabular">--%</strong>
+                          <span id="hero-ring-state">Standby</span>
+                        </div>
+                      </div>
+                      <div class="hero-mini-pills">
+                        <span id="hero-gps-pill" class="hero-chip">GPS</span>
+                        <span id="hero-dev-pill" class="hero-chip">DEV</span>
+                        <span id="hero-wadb-pill" class="hero-chip">ADB</span>
+                      </div>
+                      <div class="hero-home-bar" aria-hidden="true"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="hero-quick-row">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-files">Photos &amp; Files</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-location">Live Location</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-torch">Torch</button>
+                </div>
+              </div>
+
+              <!-- Right: Mobile Info & Specs + Passcode Unlock + Controls + Apps -->
+              <div class="dashboard-right">
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Mobile Info &amp; Diagnostics</h3>
+                      <span class="muted small">Live battery health, active SIM, memory, and system toggles</span>
+                    </div>
+                    <span id="info-screen-state" class="pill pill-muted">Screen --</span>
+                  </div>
+                  <div class="specs-grid">
+                    <div class="spec-tile">
+                      <span class="spec-label">Battery Health</span>
+                      <strong id="info-bat-health">--</strong>
+                      <span id="info-bat-detail" class="spec-sub tabular">--°C • -- mV</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">SIM / Carrier</span>
+                      <strong id="info-sim-carrier">--</strong>
+                      <span id="info-sim-detail" class="spec-sub">--</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">Storage</span>
+                      <strong id="info-storage" class="tabular">--</strong>
+                      <span id="info-storage-sub" class="spec-sub">Internal memory</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">RAM Memory</span>
+                      <strong id="info-ram" class="tabular">--</strong>
+                      <span id="info-ram-sub" class="spec-sub">Available / Total</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">Android &amp; Patch</span>
+                      <strong id="info-os">--</strong>
+                      <span id="info-patch" class="spec-sub">Security patch --</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">System Toggles</span>
+                      <strong id="info-toggles">--</strong>
+                      <span id="info-uptime" class="spec-sub tabular">Uptime --</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Unlock Phone (Saved Passcode)</h3>
+                      <span class="muted small">Stored locally per device • redacted from logs</span>
+                    </div>
+                    <span id="passcode-status-pill" class="pill pill-muted">Not Saved</span>
+                  </div>
+                  <form id="passcode-form" class="inline-form wrap-form">
+                    <input type="password" id="device-passcode-input" placeholder="Enter PIN or password to save..." autocomplete="off" />
+                    <button type="button" id="btn-toggle-passcode-vis" class="btn btn-ghost btn-sm">Show</button>
+                    <button type="submit" class="btn btn-secondary btn-sm">Save</button>
+                    <button type="button" id="btn-clear-passcode" class="btn btn-ghost btn-sm">Clear</button>
+                    <button type="button" id="btn-unlock-device" class="btn btn-primary btn-sm">Unlock Now</button>
+                  </form>
+                </div>
+
+                <div class="dash-two-col">
+                  <div class="card">
+                    <h3>Remote Text &amp; Clipboard</h3>
+                    <form id="remote-text-form" class="inline-form">
+                      <input type="text" id="remote-text-input" placeholder="Type text into focused phone field..." />
+                      <button type="submit" class="btn btn-primary btn-sm">Send</button>
+                    </form>
+                    <form id="clipboard-form" class="inline-form">
+                      <input type="text" id="clipboard-input" placeholder="Clipboard text..." />
+                      <button type="submit" class="btn btn-secondary btn-sm">Set</button>
+                      <button type="button" id="btn-get-clipboard" class="btn btn-ghost btn-sm">Read</button>
+                    </form>
+                  </div>
+
+                  <div class="card">
+                    <h3>Call, Open URL &amp; Volume</h3>
+                    <form id="dial-form" class="inline-form">
+                      <input type="tel" id="dial-number" placeholder="Phone number to dial..." />
+                      <button type="submit" class="btn btn-secondary btn-sm">Call</button>
+                    </form>
+                    <form id="open-url-form" class="inline-form">
+                      <input type="url" id="open-url-input" placeholder="https://example.com" />
+                      <button type="submit" class="btn btn-secondary btn-sm">Open</button>
+                    </form>
+                    <div class="volume-rack">
+                      <label class="volume-control" for="vol-media">
+                        <span>Media</span>
+                        <input type="range" id="vol-media" min="0" max="100" value="50" />
+                      </label>
+                      <label class="volume-control" for="vol-ring">
+                        <span>Ring</span>
+                        <input type="range" id="vol-ring" min="0" max="100" value="70" />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Installed Apps Launcher</h3>
+                      <span class="muted small">Tap any app icon or Open button to launch on phone</span>
+                    </div>
+                    <button type="button" id="btn-load-apps" class="btn btn-primary btn-sm">Load Apps</button>
+                  </div>
+                  <div class="search-field">
+                    <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" id="app-filter" placeholder="Search app name or package..." />
+                  </div>
+                  <div id="apps-list" class="apps-grid"></div>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Remote Permission Push</h3>
+                      <span class="muted small">Push only missing permissions or force push all</span>
+                    </div>
+                    <div class="btn-group">
+                      <button type="button" id="btn-dash-push-missing" class="btn btn-secondary btn-sm">Push Missing</button>
+                      <button type="button" id="btn-dash-push-perms" class="btn btn-primary btn-sm">Push All</button>
+                    </div>
+                  </div>
+                  <div id="dash-permissions-grid" class="toggle-grid"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 1B: DEDICATED SCREEN MIRROR + REMOTE CAMERA STUDIO
+               ============================================================ -->
+          <section id="tab-screen" class="tab-panel">
+            <div class="screen-studio-grid">
+              <div class="card screen-card">
+                <div class="card-header">
+                  <div>
+                    <h3>Live Screen Mirror &amp; Remote Touch</h3>
+                    <span class="muted small">Click to tap • Drag to swipe</span>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-start-screen" class="btn btn-primary btn-sm">Start Screen</button>
+                    <button type="button" id="btn-stop-screen" class="btn btn-secondary btn-sm">Stop</button>
+                    <button type="button" id="btn-fetch-ui-tree" class="btn btn-ghost btn-sm">Snapshot</button>
+                  </div>
+                </div>
+
+                <div class="phone-bezel phone-bezel-lg">
+                  <div class="phone-notch" aria-hidden="true"><span></span></div>
+                  <div class="screen-viewport-wrap">
+                    <canvas id="screen-canvas" width="360" height="760" tabindex="0" aria-label="Remote Android Screen"></canvas>
+                    <div id="touch-fx-layer" class="touch-fx-layer" aria-hidden="true"></div>
+                    <div id="screen-placeholder" class="screen-placeholder">
+                      <div class="placeholder-beacon" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                      </div>
+                      <p class="placeholder-title">Live Mirror Ready</p>
+                      <p class="small muted">Press <strong>Start Screen</strong> to stream or <strong>Snapshot</strong> for UI controls.</p>
+                    </div>
+                  </div>
+                  <div class="phone-home-bar" aria-hidden="true"></div>
+                </div>
+
+                <div class="nav-bar-controls">
+                  <button type="button" class="nav-key" data-cmd="global_action" data-param-action="back">◀ Back</button>
+                  <button type="button" class="nav-key" data-cmd="global_action" data-param-action="home">● Home</button>
+                  <button type="button" class="nav-key" data-cmd="global_action" data-param-action="recents">■ Apps</button>
+                  <button type="button" class="nav-key" data-cmd="global_action" data-param-action="notifications">Shade</button>
+                  <button type="button" class="nav-key" data-cmd="global_action" data-param-action="quick_settings">Quick</button>
+                  <button type="button" class="nav-key nav-key-danger" data-cmd="global_action" data-param-action="power_dialog">Power</button>
+                </div>
+              </div>
+
+              <div class="stack-col">
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Stream Controls &amp; Quality</h3>
+                      <span class="muted small">Adjust frame rate, wake, lock, or send quick actions</span>
+                    </div>
+                    <span id="stream-fps-pill" class="pill pill-accent">8 fps</span>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" class="btn btn-secondary btn-sm" data-stream-preset="eco">Battery (4 fps)</button>
+                    <button type="button" class="btn btn-primary btn-sm" data-stream-preset="balanced">Balanced (8 fps)</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-stream-preset="smooth">Smooth (15 fps)</button>
+                  </div>
+                  <div class="action-grid mt-xs">
+                    <button type="button" class="btn btn-secondary" data-cmd="lock">Lock Screen</button>
+                    <button type="button" class="btn btn-primary" id="btn-screen-unlock">Unlock → Home</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="ring">Ring Alarm</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="stop_ring">Stop Ring</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="vibrate">Vibrate</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="global_action" data-param-action="take_screenshot">Screenshot</button>
+                  </div>
+                </div>
+
+                <!-- Remote Camera moved into Screen Tab! -->
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Remote Camera</h3>
+                      <span class="muted small">Capture back/front photos or record video clips</span>
+                    </div>
+                  </div>
+                  <div class="camera-bar">
+                    <div class="btn-group">
+                      <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Back Photo</button>
+                      <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Photo</button>
+                    </div>
+                    <div class="btn-group">
+                      <select id="video-camera-select" aria-label="Video Camera">
+                        <option value="back">Back Camera</option>
+                        <option value="front">Front Camera</option>
+                      </select>
+                      <select id="video-duration-select" aria-label="Video Duration">
+                        <option value="5">5s</option>
+                        <option value="10" selected>10s</option>
+                        <option value="20">20s</option>
+                        <option value="30">30s</option>
+                      </select>
+                      <button type="button" id="btn-record-video" class="btn btn-primary btn-sm">Record</button>
+                      <button type="button" id="btn-stop-video" class="btn btn-danger btn-sm">Stop</button>
+                    </div>
+                  </div>
+                  <div id="camera-preview-box" class="camera-preview-box hidden mt-xs">
+                    <div class="card-header">
+                      <strong id="camera-preview-title">Latest Capture</strong>
+                      <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download to PC</a>
+                    </div>
+                    <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
+                    <video id="camera-preview-video" controls class="preview-media hidden"></video>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 2: LIVE LOCATION (Dedicated Page)
+               ============================================================ -->
+          <section id="tab-location" class="tab-panel">
+            <div id="gps-off-banner" class="alert-banner hidden">
+              <div>
+                <strong>Phone system Location / GPS switch is turned OFF</strong>
+                <p class="small">Even with app permissions granted, Android cannot deliver live coordinates while system Location is disabled.</p>
+              </div>
+              <button type="button" id="btn-enable-gps" class="btn btn-primary btn-sm">Turn On GPS &amp; Locate</button>
+            </div>
+
+            <div class="location-layout">
+              <div class="card map-card">
+                <div class="card-header">
+                  <div>
+                    <div class="title-row">
+                      <h3>Live GPS Location &amp; Route Trail</h3>
+                      <span id="loc-tracking-pill" class="pill pill-online">Tracking Active</span>
+                    </div>
+                    <span id="loc-status-sub" class="muted small">Real-time coordinates from device</span>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-toggle-tracking" class="btn btn-danger btn-sm">Stop Tracking</button>
+                    <button type="button" id="btn-loc-now" class="btn btn-primary btn-sm">Update Now</button>
+                    <a id="btn-open-maps" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm hidden">Open in Maps</a>
+                  </div>
+                </div>
+                <div class="loc-interval-bar">
+                  <span class="muted small loc-interval-label">Update Interval</span>
+                  <div class="inner-segs" role="group" aria-label="Location update interval">
+                    <button type="button" class="inner-seg" data-loc-sec="1">1s</button>
+                    <button type="button" class="inner-seg" data-loc-sec="5">5s</button>
+                    <button type="button" class="inner-seg active" data-loc-sec="10">10s</button>
+                    <button type="button" class="inner-seg" data-loc-sec="custom" id="btn-loc-custom-toggle">Custom</button>
+                  </div>
+                  <form id="loc-custom-form" class="loc-custom-form hidden">
+                    <input type="number" id="loc-custom-sec" min="1" max="3600" value="15" aria-label="Custom interval in seconds" />
+                    <span class="muted small">sec</span>
+                    <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+                  </form>
+                  <div class="inner-segs" style="margin-left:auto" role="group" aria-label="Map layer mode">
+                    <button type="button" class="inner-seg active" data-map-mode="street">Street</button>
+                    <button type="button" class="inner-seg" data-map-mode="satellite">Satellite</button>
+                    <button type="button" class="inner-seg" data-map-mode="terrain3d">3D Terrain</button>
+                  </div>
+                </div>
+                <div class="map-box">
+                  <iframe id="osm-embed" title="OpenStreetMap Live Location" class="osm-frame hidden"></iframe>
+                  <canvas id="trail-canvas" width="960" height="460"></canvas>
+                </div>
+                <div class="loc-metrics">
+                  <div><span class="metric-label">Latitude</span><strong id="loc-lat" class="tabular">--</strong></div>
+                  <div><span class="metric-label">Longitude</span><strong id="loc-lon" class="tabular">--</strong></div>
+                  <div><span class="metric-label">Accuracy</span><strong id="loc-acc" class="tabular">--</strong></div>
+                  <div><span class="metric-label">Speed</span><strong id="loc-speed" class="tabular">--</strong></div>
+                  <div><span class="metric-label">Provider</span><strong id="loc-provider">--</strong></div>
+                  <div><span class="metric-label">Updated</span><strong id="loc-time" class="tabular">--</strong></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>Location History</h3>
+                  <button type="button" id="btn-refresh-loc-history" class="btn btn-ghost btn-sm">Refresh</button>
+                </div>
+                <div id="location-history-list" class="scroll-list tall"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 3: PHOTOS & FILES (Dedicated Apple Photos + Finder Hub)
+               ============================================================ -->
+          <section id="tab-media" class="tab-panel">
+            <div class="card">
+              <div class="card-header">
+                <div class="inner-segs" role="tablist" aria-label="Media & File Views">
+                  <button type="button" class="inner-seg active" data-media-view="gallery">Photos &amp; Videos</button>
+                  <button type="button" class="inner-seg" data-media-view="files">All Files Browser</button>
+                </div>
+                <div id="media-toolbar-gallery" class="btn-group">
+                  <div class="search-field compact-search">
+                    <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" id="media-search" placeholder="Search photos or videos..." />
+                  </div>
+                  <select id="media-kind-select" aria-label="Media Type">
+                    <option value="all" selected>All Media</option>
+                    <option value="images">Photos</option>
+                    <option value="videos">Videos</option>
+                    <option value="audio">Audio</option>
+                  </select>
+                  <select id="media-sort-select" aria-label="Sort Media">
+                    <option value="newest" selected>Newest</option>
+                    <option value="largest">Largest</option>
+                    <option value="name">Name</option>
+                  </select>
+                  <select id="media-grid-size" aria-label="Grid Size">
+                    <option value="compact">Compact Grid</option>
+                    <option value="normal" selected>Standard Grid</option>
+                    <option value="large">Large Grid</option>
+                  </select>
+                  <button type="button" id="btn-load-media" class="btn btn-primary btn-sm">Load Gallery</button>
+                </div>
+              </div>
+
+              <!-- Sub-view A: Beautiful Photo & Video Gallery -->
+              <div id="subview-gallery" class="media-subview active">
+                <div id="media-grid" class="media-grid">
+                  <div class="media-empty muted">Click <strong>Load Gallery</strong> to browse, preview in full-screen lightbox, and download photos &amp; videos from your phone.</div>
+                </div>
+              </div>
+
+              <!-- Sub-view B: Full Finder File Browser -->
+              <div id="subview-files" class="media-subview">
+                <div class="file-toolbar">
+                  <div class="btn-group">
+                    <button type="button" class="btn btn-ghost btn-sm" data-quick-path="/storage/emulated/0">Internal</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-quick-path="/storage/emulated/0/Download">Downloads</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-quick-path="/storage/emulated/0/DCIM/Camera">Camera</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-quick-path="/storage/emulated/0/Movies">Videos</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-quick-path="/storage/emulated/0/Documents">Documents</button>
+                  </div>
+                  <div class="inline-form">
+                    <button type="button" id="btn-file-up" class="btn btn-secondary btn-sm">↑ Up</button>
+                    <input type="text" id="file-current-path" value="/storage/emulated/0" aria-label="Current Directory Path" />
+                    <button type="button" id="btn-file-go" class="btn btn-primary btn-sm">Open</button>
+                    <button type="button" id="btn-file-mkdir" class="btn btn-secondary btn-sm">New Folder</button>
+                  </div>
+                  <form id="share-file-form" class="dropzone-form">
+                    <input type="file" id="share-file-input" required />
+                    <span class="dropzone-hint muted small">Drag &amp; drop photos, videos, or files here to send to this folder</span>
+                    <button type="submit" class="btn btn-primary btn-sm">Upload to Phone</button>
+                  </form>
+                </div>
+                <div id="files-list" class="scroll-list tall mt-sm"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 4: MESSAGES (SMS Table + WhatsApp/Social + Alerts)
+               ============================================================ -->
+          <section id="tab-messages" class="tab-panel">
+            <div class="card">
+              <div class="card-header">
+                <div class="inner-segs" role="tablist" aria-label="Message Views">
+                  <button type="button" class="inner-seg active" data-msg-view="sms">SMS Table</button>
+                  <button type="button" class="inner-seg" data-msg-view="social">WhatsApp &amp; Social</button>
+                  <button type="button" class="inner-seg" data-msg-view="alerts">Notifications &amp; UI</button>
+                </div>
+                <span id="sms-unread-badge" class="pill pill-accent">0 unread</span>
+              </div>
+
+              <!-- Sub-view 1: SMS Table with Select / Read / Delete -->
+              <div id="msgview-sms" class="media-subview active">
+                <div class="msg-toolbar">
+                  <div class="inner-segs" role="group" aria-label="Filter SMS by read state">
+                    <button type="button" class="inner-seg active" data-sms-read-filter="all">All</button>
+                    <button type="button" class="inner-seg" data-sms-read-filter="unread">Needs Seen</button>
+                    <button type="button" class="inner-seg" data-sms-read-filter="read">Seen</button>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-sms-mark-read" class="btn btn-secondary btn-sm">Mark Read</button>
+                    <button type="button" id="btn-sms-mark-all-read" class="btn btn-secondary btn-sm">Read All</button>
+                    <button type="button" id="btn-sms-delete-sel" class="btn btn-danger btn-sm">Delete Selected</button>
+                    <button type="button" id="btn-sms-delete-all" class="btn btn-danger btn-sm">Delete All</button>
+                    <button type="button" id="btn-load-sms" class="btn btn-primary btn-sm">Load SMS</button>
+                  </div>
+                </div>
+                <div class="search-field mt-sm">
+                  <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="search" id="sms-filter" placeholder="Search sender, contact, number, or message..." />
+                </div>
+                <div class="sms-table-wrap mt-sm">
+                  <table class="sms-table" aria-label="SMS Messages Table">
+                    <thead>
+                      <tr>
+                        <th style="width:36px"><input type="checkbox" id="sms-select-all" title="Select all visible" /></th>
+                        <th>Status</th>
+                        <th>Sender</th>
+                        <th>Message</th>
+                        <th>Type</th>
+                        <th>Time</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody id="sms-list">
+                      <tr><td colspan="7" class="muted table-empty">Click <strong>Load SMS</strong> to view Seen &amp; Unread messages.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div class="divider mt-sm"></div>
+                <form id="send-sms-form" class="inline-form wrap-form mt-sm">
+                  <input type="tel" id="sms-to" required placeholder="Recipient phone number (+91...)" style="max-width:220px" />
+                  <input type="text" id="sms-body" required placeholder="Quick reply SMS message..." />
+                  <button type="submit" class="btn btn-primary btn-sm">Send SMS</button>
+                </form>
+              </div>
+
+              <!-- Sub-view 2: WhatsApp & Social App Messages (Realtime Stream) -->
+              <div id="msgview-social" class="media-subview">
+                <div class="msg-toolbar">
+                  <div class="inner-segs" role="group" aria-label="Filter social apps">
+                    <button type="button" class="inner-seg active" data-social-filter="all">All</button>
+                    <button type="button" class="inner-seg" data-social-filter="whatsapp">WhatsApp</button>
+                    <button type="button" class="inner-seg" data-social-filter="telegram">Telegram</button>
+                    <button type="button" class="inner-seg" data-social-filter="instagram">Instagram</button>
+                    <button type="button" class="inner-seg" data-social-filter="other">Other</button>
+                  </div>
+                  <div class="btn-group">
+                    <span id="social-count-pill" class="pill pill-online">0 synced</span>
+                    <button type="button" id="btn-clear-social" class="btn btn-danger btn-sm">Clear</button>
+                    <button type="button" id="btn-load-social" class="btn btn-primary btn-sm">Sync Social</button>
+                  </div>
+                </div>
+                <div class="search-field mt-sm">
+                  <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="search" id="social-search" placeholder="Search WhatsApp, Telegram, sender, or chat text..." />
+                </div>
+                <div id="social-list" class="scroll-list tall mt-sm">
+                  <p class="muted small">Enable Notification Access and click <strong>Sync Social</strong>. New WhatsApp &amp; social messages stream live automatically.</p>
+                </div>
+              </div>
+
+              <!-- Sub-view 3: Notifications & UI Tree -->
+              <div id="msgview-alerts" class="media-subview">
+                <div class="two-col-grid">
+                  <div>
+                    <div class="card-header">
+                      <h3>Active Notifications</h3>
+                      <div class="btn-group">
+                        <button type="button" id="btn-get-notifs" class="btn btn-primary btn-sm">Fetch</button>
+                        <button type="button" id="btn-clear-notifs" class="btn btn-secondary btn-sm">Clear All</button>
+                      </div>
+                    </div>
+                    <div id="notifications-list" class="scroll-list tall mt-sm"></div>
+                  </div>
+                  <div>
+                    <div class="card-header">
+                      <h3>Accessibility UI Tree</h3>
+                      <button type="button" id="btn-refresh-tree" class="btn btn-primary btn-sm">Capture UI Tree</button>
+                    </div>
+                    <div id="ui-tree-list" class="scroll-list tall mt-sm"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 5: PERMISSIONS PUSH, MDM & AUDIT LOG
+               ============================================================ -->
+          <section id="tab-mdm" class="tab-panel">
+            <div class="two-col-grid">
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3>Remote Permission Push</h3>
+                    <span class="muted small">Auto-grants silently via ADB if connected, or pushes setup prompt to phone</span>
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-push-missing-perms" class="btn btn-secondary btn-sm">Push Missing</button>
+                    <button type="button" id="btn-push-all-perms" class="btn btn-primary btn-sm">Push All Permissions</button>
+                  </div>
+                </div>
+                <div id="permissions-matrix" class="perm-matrix"></div>
+              </div>
+
+              <div class="stack-col">
+                <div class="card">
+                  <h3>Device Admin &amp; MDM Policies</h3>
+                  <div class="action-grid">
+                    <button type="button" class="btn btn-secondary" data-cmd="lock">Force Lock Now</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="mdm_set_camera_disabled" data-param-disabled="true">Disable Camera</button>
+                    <button type="button" class="btn btn-secondary" data-cmd="mdm_set_camera_disabled" data-param-disabled="false">Enable Camera</button>
+                    <button type="button" class="btn btn-danger" data-cmd="mdm_reboot">MDM Reboot</button>
+                  </div>
+                  <form id="mdm-hide-app-form" class="inline-form">
+                    <input type="text" id="mdm-pkg-input" placeholder="Package name (e.g. com.example.app)" />
+                    <button type="submit" class="btn btn-secondary btn-sm">Hide</button>
+                    <button type="button" id="btn-mdm-unhide" class="btn btn-ghost btn-sm">Unhide</button>
+                  </form>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <h3>Command Audit Log</h3>
+                    <button type="button" id="btn-refresh-logs" class="btn btn-ghost btn-sm">Refresh</button>
+                  </div>
+                  <div id="audit-logs-list" class="scroll-list"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ============================================================
+               PAGE 5B: LIVE ANDROID DEVICE SETTINGS & APK INSTALLER
+               ============================================================ -->
+          <section id="tab-device-settings" class="tab-panel">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="title-row">
+                    <h3>Live Android Device Settings</h3>
+                    <span id="live-settings-source" class="pill pill-muted">Click Refresh</span>
+                  </div>
+                  <span class="muted small">View and change real phone settings directly inside your Windows app</span>
+                </div>
+                <button type="button" id="btn-refresh-live-settings" class="btn btn-primary btn-sm">↻ Refresh Settings</button>
+              </div>
+              <div id="live-settings-note" class="muted small hidden"></div>
+
+              <div class="two-col-grid">
+                <div class="stack-col">
+                  <div class="toggle-grid">
+                    <label class="tog-card"><span>Wi-Fi</span><input type="checkbox" class="ios-switch" data-sys-toggle="wifi" id="sys-wifi" /></label>
+                    <label class="tog-card"><span>Bluetooth</span><input type="checkbox" class="ios-switch" data-sys-toggle="bluetooth" id="sys-bluetooth" /></label>
+                    <label class="tog-card"><span>Mobile Data</span><input type="checkbox" class="ios-switch" data-sys-toggle="mobile_data" id="sys-mobile-data" /></label>
+                    <label class="tog-card"><span>Airplane Mode</span><input type="checkbox" class="ios-switch" data-sys-toggle="airplane" id="sys-airplane" /></label>
+                    <label class="tog-card"><span>GPS Location</span><input type="checkbox" class="ios-switch" data-sys-toggle="gps" id="sys-gps" /></label>
+                    <label class="tog-card"><span>Developer Mode</span><input type="checkbox" class="ios-switch" data-sys-toggle="developer" id="sys-developer" /></label>
+                    <label class="tog-card"><span>Wireless Debug</span><input type="checkbox" class="ios-switch" data-sys-toggle="wireless_adb" id="sys-wireless-adb" /></label>
+                    <label class="tog-card"><span>Auto Rotate</span><input type="checkbox" class="ios-switch" data-sys-toggle="auto_rotate" id="sys-auto-rotate" /></label>
+                    <label class="tog-card"><span>Auto Brightness</span><input type="checkbox" class="ios-switch" data-sys-toggle="auto_brightness" id="sys-auto-brightness" /></label>
+                    <label class="tog-card"><span>Auto Date/Time</span><input type="checkbox" class="ios-switch" data-sys-toggle="auto_time" id="sys-auto-time" /></label>
+                  </div>
+                </div>
+
+                <div class="stack-col">
+                  <div class="spec-tile">
+                    <div class="card-header">
+                      <span class="spec-label">Screen Brightness</span>
+                      <strong id="sys-brightness-val" class="tabular">-- / 255</strong>
+                    </div>
+                    <input type="range" id="sys-brightness" min="1" max="255" value="120" />
+                  </div>
+                  <div class="dash-two-col">
+                    <label class="field">
+                      <span>Screen Timeout</span>
+                      <select id="sys-timeout">
+                        <option value="15000">15 seconds</option>
+                        <option value="30000">30 seconds</option>
+                        <option value="60000">1 minute</option>
+                        <option value="120000">2 minutes</option>
+                        <option value="300000">5 minutes</option>
+                        <option value="600000">10 minutes</option>
+                        <option value="1800000">30 minutes</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Phone Font Scale</span>
+                      <select id="sys-font-scale">
+                        <option value="0.85">Small (0.85×)</option>
+                        <option value="1.0">Default (1.0×)</option>
+                        <option value="1.15">Large (1.15×)</option>
+                        <option value="1.3">Extra Large (1.3×)</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Android Animation Speed</span>
+                    <select id="sys-animator-scale">
+                      <option value="0">Off (0× — Instant)</option>
+                      <option value="0.5">Fast (0.5×)</option>
+                      <option value="1">Normal (1.0×)</option>
+                      <option value="1.5">Slow (1.5×)</option>
+                      <option value="2">Extra Slow (2.0×)</option>
+                    </select>
+                  </label>
+                  <div class="info-box small" id="sys-build-meta">Build info loads automatically with live settings.</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="two-col-grid mt-sm">
+              <!-- Remote APK Installer -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3>APK Installer &amp; Agent Settings</h3>
+                    <span class="muted small">Silently installs via ADB, or uploads to Downloads</span>
+                  </div>
+                  <span id="apk-install-status" class="pill pill-muted">Ready</span>
+                </div>
+                <form id="install-apk-form" class="dropzone-form">
+                  <input type="file" id="install-apk-input" accept=".apk" required />
+                  <span class="dropzone-hint muted small">Drop any <code>.apk</code> file here to install on phone</span>
+                  <button type="submit" id="btn-install-apk-submit" class="btn btn-primary btn-sm">Install APK</button>
+                </form>
+                <div class="specs-grid">
+                  <div class="spec-tile"><span class="spec-label">Package ID</span><strong>com.fleet.controller</strong><span class="spec-sub">Argo Android App</span></div>
+                  <div class="spec-tile"><span class="spec-label">Sync Engine</span><strong id="agent-sync-state">Realtime</strong><span class="spec-sub">Auto telemetry + live events</span></div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btn-open-agent-info" class="btn btn-secondary btn-sm">Open App Info</button>
+                  <button type="button" id="btn-agent-refresh-tel" class="btn btn-secondary btn-sm">Sync Telemetry</button>
+                  <button type="button" id="btn-agent-open-perms" class="btn btn-secondary btn-sm">Permissions Setup</button>
+                  <button type="button" id="btn-agent-battery-set" class="btn btn-ghost btn-sm">Battery Settings</button>
+                </div>
+              </div>
+
+              <!-- Quick Open on Phone -->
+              <div class="card">
+                <div class="card-header">
+                  <div>
+                    <h3>Open Settings Page on Phone</h3>
+                    <span class="muted small">Instant jump via ADB on the phone screen</span>
+                  </div>
+                </div>
+                <div class="settings-jump-grid">
+                  <button type="button" class="cc-tile" data-open-set="main"><span>All Settings</span></button>
+                  <button type="button" class="cc-tile" data-open-set="wifi"><span>Wi-Fi</span></button>
+                  <button type="button" class="cc-tile" data-open-set="bluetooth"><span>Bluetooth</span></button>
+                  <button type="button" class="cc-tile" data-open-set="location"><span>Location / GPS</span></button>
+                  <button type="button" class="cc-tile" data-open-set="display"><span>Display</span></button>
+                  <button type="button" class="cc-tile" data-open-set="sound"><span>Sound</span></button>
+                  <button type="button" class="cc-tile" data-open-set="developer"><span>Developer Opts</span></button>
+                  <button type="button" class="cc-tile" data-open-set="accessibility"><span>Accessibility</span></button>
+                  <button type="button" class="cc-tile" data-open-set="notifications"><span>Notifications</span></button>
+                  <button type="button" class="cc-tile" data-open-set="battery"><span>Battery Opt.</span></button>
+                  <button type="button" class="cc-tile" data-open-set="storage"><span>Storage</span></button>
+                  <button type="button" class="cc-tile" data-open-set="apps"><span>Installed Apps</span></button>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- ============================================================
+             PAGE 6: SETTINGS, CREATOR INFO, CHANGELOG & SYSTEM LOGS
+             (Always accessible even when 0 devices are paired!)
+             ============================================================ -->
+        <section id="tab-settings" class="tab-panel">
+          <div class="settings-layout">
+            <!-- Hero Creator & Version Card -->
+            <div class="card about-hero">
+              <div class="about-top">
+                <div class="brand-mark brand-mark-lg argo-logo" aria-hidden="true">
+                  <svg viewBox="0 0 120 120" fill="none">
+                    <circle cx="60" cy="60" r="42" stroke="rgba(255,255,255,0.32)" stroke-width="6" stroke-dasharray="180 60" stroke-linecap="round"/>
+                    <path d="M60 24L88 90H72L66 75H54L48 90H32L60 24Z" fill="#fff"/>
+                    <path d="M56.5 62L60 51L63.5 62H56.5Z" fill="var(--accent)"/>
+                    <circle cx="88" cy="34" r="9" fill="#7ef0d8"/>
+                  </svg>
+                </div>
+                <div>
+                  <h2>Argo Controller</h2>
+                  <p class="creator-line">Created by <strong>Pramod Kumar Kohli (Ronnie)</strong></p>
+                  <div class="about-badges">
+                    <span id="about-version-badge" class="pill pill-accent">Version 3.0.0</span>
+                    <span class="pill pill-online">Material 3 Expressive</span>
+                    <span id="about-adb-badge" class="pill pill-muted">ADB Check</span>
+                  </div>
+                </div>
+              </div>
+              <p class="muted small">Multi-device Android command center built with Google Material 3 Expressive styling, dynamic color themes, custom fonts, and instant Wi-Fi / 4G/5G control.</p>
+            </div>
+
+            <div class="two-col-grid">
+              <!-- Relay & Tunnel Config -->
+              <div class="card">
+                <div class="card-header">
+                  <h3>Internet Relay &amp; Tunnel</h3>
+                  <button type="button" id="btn-restart-tunnel" class="btn btn-secondary btn-sm">Restart Tunnel</button>
+                </div>
+                <div class="info-box">
+                  <div><strong>Tunnel Status:</strong> <span id="settings-tunnel-state">--</span></div>
+                  <div class="mt-xs"><strong>Active Public URL:</strong> <code id="settings-effective-url" class="url-code">--</code></div>
+                </div>
+                <form id="settings-form" class="stack-form">
+                  <label class="toggle-row">
+                    <span>Auto-start Public Internet Tunnel (4G/5G)</span>
+                    <input type="checkbox" id="setting-auto-tunnel" class="ios-switch" checked />
+                  </label>
+                  <label class="field">
+                    <span>Custom Public URL (blank = automatic tunnel)</span>
+                    <input type="url" id="setting-public-url" placeholder="https://your-domain.com (optional)" />
+                  </label>
+                  <label class="field">
+                    <span>Cloudflare Named Tunnel Token (permanent URL)</span>
+                    <input type="text" id="setting-tunnel-token" placeholder="eyJhIjoi... (optional)" />
+                  </label>
+                  <label class="field">
+                    <span>GPS Update Interval (seconds)</span>
+                    <input type="number" id="setting-loc-interval" min="1" max="3600" value="10" />
+                  </label>
+                  <div class="info-box">
+                    <strong>Local Wi-Fi URLs</strong>
+                    <ul id="settings-local-urls" class="compact-list mono-list"></ul>
+                  </div>
+                  <button type="submit" class="btn btn-primary btn-full">Save &amp; Apply Settings</button>
+                </form>
+              </div>
+
+              <!-- Appearance & Motion -->
+              <div class="stack-col">
+                <div class="card">
+                  <h3>Appearance, Fonts &amp; Dynamic Colors</h3>
+                  <div class="pref-row">
+                    <div>
+                      <strong>Theme Mode</strong>
+                      <p class="muted small">Light Expressive or Dark Mode</p>
+                    </div>
+                    <button type="button" id="btn-theme-toggle" class="btn btn-secondary btn-sm">Switch to Dark</button>
+                  </div>
+                  <div class="pref-row">
+                    <div>
+                      <strong>Dynamic Color Palette</strong>
+                      <p class="muted small">Material 3 multi-color accent theme</p>
+                    </div>
+                    <div class="palette-row" role="group" aria-label="Dynamic Color Themes">
+                      <button type="button" class="swatch sw-blue active" data-palette="blue" title="Argo Blue"></button>
+                      <button type="button" class="swatch sw-emerald" data-palette="emerald" title="Emerald Mint"></button>
+                      <button type="button" class="swatch sw-violet" data-palette="violet" title="Violet Iris"></button>
+                      <button type="button" class="swatch sw-coral" data-palette="coral" title="Sunset Coral"></button>
+                      <button type="button" class="swatch sw-berry" data-palette="berry" title="Berry Rose"></button>
+                      <button type="button" class="swatch sw-teal" data-palette="teal" title="Ocean Teal"></button>
+                      <button type="button" class="swatch sw-amber" data-palette="amber" title="Golden Amber"></button>
+                      <button type="button" class="swatch sw-ruby" data-palette="ruby" title="Crimson Ruby"></button>
+                      <button type="button" class="swatch sw-indigo" data-palette="indigo" title="Midnight Indigo"></button>
+                      <button type="button" class="swatch sw-slate" data-palette="slate" title="Graphite Slate"></button>
+                    </div>
+                  </div>
+                  <div class="pref-row">
+                    <div>
+                      <strong>App Font Size</strong>
+                      <p class="muted small">Adjust UI readability across all pages</p>
+                    </div>
+                    <select id="setting-font-size" style="width:auto;min-width:168px">
+                      <option value="sm">Small (12.5px)</option>
+                      <option value="md" selected>Default (13.5px)</option>
+                      <option value="lg">Large (15px)</option>
+                      <option value="xl">Extra Large (16.5px)</option>
+                    </select>
+                  </div>
+                  <div class="pref-row">
+                    <div>
+                      <strong>App Font Family</strong>
+                      <p class="muted small">Choose Google Sans or other modern fonts</p>
+                    </div>
+                    <select id="setting-font-select" style="width:auto;min-width:168px">
+                      <option value="google-sans">Google Sans</option>
+                      <option value="inter">Inter</option>
+                      <option value="outfit">Outfit</option>
+                      <option value="dm-sans">DM Sans</option>
+                      <option value="roboto">Roboto</option>
+                      <option value="mono">JetBrains Mono</option>
+                    </select>
+                  </div>
+                  <div class="pref-row">
+                    <div>
+                      <strong>120fps Smooth Motion</strong>
+                      <p class="muted small">GPU-composited transitions &amp; spring animations</p>
+                    </div>
+                    <input type="checkbox" id="toggle-smooth-motion" class="ios-switch" checked />
+                  </div>
+                </div>
+
+                <!-- Version & Fix Changelog -->
+                <div class="card">
+                  <div class="card-header">
+                    <h3>Update &amp; Fix Changelog</h3>
+                    <button type="button" id="btn-refresh-app-info" class="btn btn-ghost btn-sm">Refresh</button>
+                  </div>
+                  <div id="changelog-list" class="changelog-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live System & Server Log Viewer -->
+            <div class="card">
+              <div class="card-header">
+                <h3>Live System Log Viewer</h3>
+                <div class="btn-group">
+                  <button type="button" id="btn-copy-server-log" class="btn btn-secondary btn-sm">Copy Log</button>
+                  <button type="button" id="btn-refresh-server-log" class="btn btn-primary btn-sm">Refresh Log</button>
+                </div>
+              </div>
+              <pre id="server-log-viewer" class="log-viewer">Loading logs...</pre>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Dialog: Pair Device -->
+  <dialog id="pair-dialog" class="modal">
+    <form method="dialog" class="modal-header">
+      <h3>Pair Android Device</h3>
+      <button type="submit" class="icon-btn" aria-label="Close">✕</button>
+    </form>
+    <div class="modal-body">
+      <div class="inline-form">
+        <input type="text" id="pair-device-label" placeholder="Optional label (e.g. Xiaomi Main)" />
+        <button type="button" id="btn-generate-pair" class="btn btn-primary btn-sm">Generate Code</button>
+      </div>
+      <div id="pair-result" class="pair-result hidden">
+        <div class="qr-frame">
+          <img id="pair-qr-img" alt="Device Pairing QR Code" class="qr-img" />
+        </div>
+        <div class="pair-details">
+          <div class="code-box">
+            <span class="muted small">6-Digit Pairing Code (10 min)</span>
+            <strong id="pair-code-text" class="big-code tabular">------</strong>
+          </div>
+          <p class="small"><strong>Relay URL:</strong> <code id="pair-server-url" class="url-code"></code></p>
+          <div class="btn-group">
+            <button type="button" id="btn-copy-pair-url" class="btn btn-secondary btn-sm">Copy URL</button>
+            <button type="button" id="btn-copy-pair-json" class="btn btn-secondary btn-sm">Copy Pair Data</button>
+          </div>
+          <p class="muted small">Open <strong>Argo</strong> on your phone and tap <strong>Scan QR</strong> (works on 4G/5G or Wi-Fi).</p>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Broadcast -->
+  <dialog id="broadcast-dialog" class="modal">
+    <form method="dialog" class="modal-header">
+      <h3>Broadcast to Fleet</h3>
+      <button type="submit" class="icon-btn" aria-label="Close">✕</button>
+    </form>
+    <div class="modal-body stack-form">
+      <p class="muted small">Select devices in the sidebar, or leave unchecked to target all online phones.</p>
+      <div class="action-grid">
+        <button type="button" class="btn btn-secondary" data-broadcast="get_location">Locate All</button>
+        <button type="button" class="btn btn-secondary" data-broadcast="ring">Ring All</button>
+        <button type="button" class="btn btn-secondary" data-broadcast="stop_ring">Stop Ring All</button>
+        <button type="button" class="btn btn-danger" data-broadcast="lock">Lock All</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Media Lightbox Preview (Photos & Videos) -->
+  <dialog id="media-lightbox-dialog" class="modal lightbox-modal">
+    <div class="modal-header">
+      <div>
+        <h3 id="lightbox-title">Media Preview</h3>
+        <span id="lightbox-meta" class="muted small"></span>
+      </div>
+      <div class="btn-group">
+        <a id="lightbox-download" href="#" class="btn btn-primary btn-sm" download>Download to PC</a>
+        <button type="button" id="lightbox-delete" class="btn btn-danger btn-sm">Delete</button>
+        <form method="dialog"><button type="submit" class="icon-btn" aria-label="Close">✕</button></form>
+      </div>
+    </div>
+    <div class="lightbox-body">
+      <button type="button" id="lightbox-prev" class="lightbox-nav prev" aria-label="Previous">‹</button>
+      <div class="lightbox-stage">
+        <img id="lightbox-img" alt="Preview" class="lightbox-media hidden" />
+        <video id="lightbox-video" controls autoplay class="lightbox-media hidden"></video>
+        <div id="lightbox-loading" class="lightbox-loading hidden">Loading full-resolution media from phone…</div>
+      </div>
+      <button type="button" id="lightbox-next" class="lightbox-nav next" aria-label="Next">›</button>
+    </div>
+  </dialog>
+
+  <!-- Dialog: File Text Editor -->
+  <dialog id="file-editor-dialog" class="modal wide-modal">
+    <form method="dialog" class="modal-header">
+      <h3 id="editor-file-path">Edit File</h3>
+      <button type="submit" class="icon-btn" aria-label="Close">✕</button>
+    </form>
+    <div class="modal-body stack-form">
+      <textarea id="editor-file-content" rows="16" spellcheck="false" class="code-editor"></textarea>
+      <div class="btn-group">
+        <button type="button" id="btn-save-file-edit" class="btn btn-primary">Save Changes to Phone</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <script src="/static/app.js?v=10"></script>
+</body>
+</html>

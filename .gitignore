@@ -1,0 +1,30 @@
+# Local runtime data, secrets, paired DB & user media
+pc-controller/data/
+pc-controller/bin/cloudflared.exe
+*.db
+*.db-wal
+*.db-shm
+secret.key
+*.log
+*.pid
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Android / Gradle
+android-agent/.gradle/
+android-agent/build/
+android-agent/app/build/
+android-agent/local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

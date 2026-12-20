@@ -1,0 +1,320 @@
+package com.fleet.controller.service
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.ImageReader
+import android.media.MediaRecorder
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.fleet.controller.control.DeviceController
+import com.fleet.controller.data.AgentPrefs
+import okhttp3.OkHttpClient
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+class CameraCaptureService : Service() {
+
+    companion object {
+        private const val CHANNEL_ID = "fleetpulse_camera_channel"
+        private const val NOTIF_ID = 2003
+
+        const val ACTION_PHOTO = "com.fleet.controller.ACTION_PHOTO"
+        const val ACTION_VIDEO = "com.fleet.controller.ACTION_VIDEO"
+        const val ACTION_STOP_VIDEO = "com.fleet.controller.ACTION_STOP_VIDEO"
+        const val EXTRA_CAMERA = "camera"
+        const val EXTRA_DURATION_SEC = "duration_sec"
+
+        @Volatile
+        var activeInstance: CameraCaptureService? = null
+
+        fun startPhoto(context: Context, camera: String) {
+            val intent = Intent(context, CameraCaptureService::class.java).apply {
+                action = ACTION_PHOTO
+                putExtra(EXTRA_CAMERA, camera)
+            }
+            startCompat(context, intent)
+        }
+
+        fun startVideo(context: Context, camera: String, durationSec: Int) {
+            val intent = Intent(context, CameraCaptureService::class.java).apply {
+                action = ACTION_VIDEO
+                putExtra(EXTRA_CAMERA, camera)
+                putExtra(EXTRA_DURATION_SEC, durationSec)
+            }
+            startCompat(context, intent)
+        }
+
+        fun stopVideo(context: Context) {
+            activeInstance?.stopVideoAndUpload()
+        }
+
+        private fun startCompat(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+    }
+
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private var camThread: HandlerThread? = null
+    private var camHandler: Handler? = null
+    private var cameraDevice: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var imageReader: ImageReader? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var currentVideoFile: File? = null
+    private var isRecording = false
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        activeInstance = this
+        ensureForeground()
+        camThread = HandlerThread("FleetCamera").apply { start() }
+        camHandler = Handler(camThread!!.looper)
+    }
+
+    private fun ensureForeground() {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "FleetPulse Camera", NotificationManager.IMPORTANCE_LOW)
+        )
+        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("FleetPulse Camera Active")
+            .setContentText("Capturing media for paired PC")
+            .setSmallIcon(android.R.drawable.ic_menu_camera)
+            .setOngoing(true)
+            .build()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMic) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            startForeground(NOTIF_ID, notif, fgsType)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent?.action) {
+            ACTION_PHOTO -> capturePhoto(intent.getStringExtra(EXTRA_CAMERA) ?: "back")
+            ACTION_VIDEO -> startVideo(
+                intent.getStringExtra(EXTRA_CAMERA) ?: "back",
+                intent.getIntExtra(EXTRA_DURATION_SEC, 10).coerceIn(3, 60)
+            )
+            ACTION_STOP_VIDEO -> stopVideoAndUpload()
+            else -> stopSelf()
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun pickCameraId(facing: String): String? {
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val targetLens = if (facing.equals("front", ignoreCase = true)) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+        for (id in mgr.cameraIdList) {
+            val chars = mgr.getCameraCharacteristics(id)
+            if (chars.get(CameraCharacteristics.LENS_FACING) == targetLens) return id
+        }
+        return mgr.cameraIdList.firstOrNull()
+    }
+
+    private fun outputFile(prefix: String, ext: String): File {
+        val dir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "FleetPulse"
+        )
+        if (!dir.exists()) dir.mkdirs()
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        return File(dir, "${prefix}_${stamp}.$ext")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun capturePhoto(facing: String) {
+        cleanupCameraOnly()
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val camId = pickCameraId(facing) ?: run { stopSelf(); return }
+        val chars = mgr.getCameraCharacteristics(camId)
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)
+        val chosen = jpegSizes?.filter { it.width <= 1920 }?.maxByOrNull { it.width * it.height }
+            ?: jpegSizes?.minByOrNull { it.width * it.height }
+        val w = chosen?.width ?: 1280
+        val h = chosen?.height ?: 720
+
+        val reader = ImageReader.newInstance(w, h, ImageFormat.JPEG, 2)
+        imageReader = reader
+        val outFile = outputFile("photo_$facing", "jpg")
+
+        reader.setOnImageAvailableListener({ r ->
+            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val buf = img.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                outFile.writeBytes(bytes)
+                Thread {
+                    runCatching {
+                        DeviceController(this).uploadFileToPc(http, AgentPrefs(this), outFile.absolutePath, "photo_capture", "image/jpeg")
+                    }
+                    stopSelf()
+                }.start()
+            } finally {
+                img.close()
+                cleanupCameraOnly()
+            }
+        }, camHandler)
+
+        mgr.openCamera(camId, object : CameraDevice.StateCallback() {
+            override fun onOpened(cam: CameraDevice) {
+                cameraDevice = cam
+                @Suppress("DEPRECATION")
+                cam.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        session = s
+                        val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                        }
+                        s.capture(req.build(), null, camHandler)
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) { stopSelf() }
+                }, camHandler)
+            }
+            override fun onDisconnected(cam: CameraDevice) { stopSelf() }
+            override fun onError(cam: CameraDevice, error: Int) { stopSelf() }
+        }, camHandler)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startVideo(facing: String, durationSec: Int) {
+        cleanupCameraOnly()
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val camId = pickCameraId(facing) ?: run { stopSelf(); return }
+        val outFile = outputFile("video_$facing", "mp4")
+        currentVideoFile = outFile
+
+        val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        @Suppress("DEPRECATION")
+        val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else MediaRecorder()
+        mediaRecorder = mr.apply {
+            if (hasMic) setAudioSource(MediaRecorder.AudioSource.MIC)
+            setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            setOutputFile(outFile.absolutePath)
+            setVideoEncodingBitRate(2_500_000)
+            setVideoFrameRate(30)
+            setVideoSize(1280, 720)
+            setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (hasMic) setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            prepare()
+        }
+
+        mgr.openCamera(camId, object : CameraDevice.StateCallback() {
+            override fun onOpened(cam: CameraDevice) {
+                cameraDevice = cam
+                val recSurface = mr.surface
+                @Suppress("DEPRECATION")
+                cam.createCaptureSession(listOf(recSurface), object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        session = s
+                        val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                            addTarget(recSurface)
+                            set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
+                        }
+                        s.setRepeatingRequest(req.build(), null, camHandler)
+                        mr.start()
+                        isRecording = true
+                        camHandler?.postDelayed({ stopVideoAndUpload() }, durationSec * 1000L)
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) { stopSelf() }
+                }, camHandler)
+            }
+            override fun onDisconnected(cam: CameraDevice) { stopSelf() }
+            override fun onError(cam: CameraDevice, error: Int) { stopSelf() }
+        }, camHandler)
+    }
+
+    @Synchronized
+    private fun stopVideoAndUpload() {
+        if (!isRecording) return
+        isRecording = false
+        val file = currentVideoFile
+        runCatching { session?.stopRepeating() }
+        runCatching { mediaRecorder?.stop() }
+        cleanupCameraOnly()
+        if (file != null && file.exists()) {
+            Thread {
+                runCatching {
+                    DeviceController(this).uploadFileToPc(http, AgentPrefs(this), file.absolutePath, "video_capture", "video/mp4")
+                }
+                stopSelf()
+            }.start()
+        } else {
+            stopSelf()
+        }
+    }
+
+    private fun cleanupCameraOnly() {
+        runCatching { session?.close() }
+        session = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { imageReader?.close() }
+        imageReader = null
+        runCatching { mediaRecorder?.reset(); mediaRecorder?.release() }
+        mediaRecorder = null
+    }
+
+    override fun onDestroy() {
+        activeInstance = null
+        isRecording = false
+        cleanupCameraOnly()
+        runCatching { camThread?.quitSafely() }
+        camThread = null
+        camHandler = null
+        super.onDestroy()
+    }
+}

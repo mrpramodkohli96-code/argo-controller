@@ -1,0 +1,2302 @@
+(() => {
+  "use strict";
+
+  const state = {
+    token: localStorage.getItem("fp_token") || "",
+    user: null,
+    activeTab: "control",
+    devices: [],
+    selectedId: localStorage.getItem("fp_selected_device") || "",
+    checkedIds: new Set(),
+    ws: null,
+    reconnectTimer: null,
+    tunnelPollStarted: false,
+    torchOn: false,
+    appsCache: [],
+    locationsCache: [],
+    smsCache: [],
+    smsReadFilter: "all",
+    smsSelectedIds: new Set(),
+    socialCache: [],
+    socialFilter: "all",
+    streamFps: 8,
+    streamQuality: 58,
+    mapMode: "street",
+    syncTimerStarted: false,
+    ringOn: false,
+    vibrateOn: false,
+    mediaCache: [],
+    mediaFiltered: [],
+    lightboxIndex: -1,
+    lightboxWaitingKey: "",
+    filesCache: [],
+    editingFilePath: "",
+    locIntervalSec: 10,
+    locTrackingActive: true,
+    dragStart: null,
+    screenWidth: 1080,
+    screenHeight: 2400,
+    hasFrame: false,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const PERM_DEFS = [
+    { key: "location", label: "Location & Background GPS", short: "Location GPS" },
+    { key: "gps", cap: "gps_enabled", label: "System GPS / Location Switch", short: "System GPS" },
+    { key: "accessibility", label: "Accessibility (Touch / Swipe / Keys)", short: "Accessibility" },
+    { key: "device_admin", label: "Device Admin (Lock / Policy)", short: "Device Admin" },
+    { key: "device_owner", label: "Device Owner (Full MDM)", short: "Device Owner" },
+    { key: "battery", cap: "battery_exempt", label: "Battery Optimization Exempt", short: "Battery Exempt" },
+    { key: "notifications", label: "Notification Listener", short: "Notifications" },
+    { key: "sms", label: "SMS Messages (Read / Send)", short: "SMS Access" },
+    { key: "media", label: "Photos & Media Gallery", short: "Photos & Media" },
+    { key: "all_files", label: "All Files Access (Browse / Edit)", short: "All Files" },
+    { key: "camera", label: "Camera & Mic (Remote Capture)", short: "Camera & Mic" },
+    { key: "screen", cap: "screen_active", label: "Screen Capture Active", short: "Screen Active" },
+  ];
+
+  function showToast(msg) {
+    const region = $("toast-region");
+    if (!region) return;
+    const el = document.createElement("div");
+    el.className = "toast";
+    const dot = document.createElement("span");
+    dot.className = "toast-dot";
+    const txt = document.createElement("span");
+    txt.textContent = msg;
+    const bar = document.createElement("span");
+    bar.className = "toast-progress";
+    el.appendChild(dot);
+    el.appendChild(txt);
+    el.appendChild(bar);
+    region.appendChild(el);
+    setTimeout(() => {
+      el.classList.add("is-leaving");
+      setTimeout(() => el.remove(), 200);
+    }, 3400);
+  }
+
+  async function api(path, options = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, options.headers || {});
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const res = await fetch(path, Object.assign({}, options, { headers }));
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function formatTime(ts) {
+    if (!ts) return "--";
+    return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
+  function formatSize(bytes) {
+    const b = Number(bytes || 0);
+    if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+    if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+    return `${b} B`;
+  }
+
+  function svgEl(markup, cls = "icon-xs") {
+    const w = document.createElement("span");
+    w.innerHTML = `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${markup}</svg>`;
+    return w.firstChild;
+  }
+
+  // ---- Segmented Navigation Indicator (120fps transform) ----
+  function updateStageTabIndicator() {
+    const nav = document.querySelector(".seg-nav");
+    const ind = $("stage-tab-indicator");
+    const active = document.querySelector(".stage-tab.active");
+    if (!nav || !ind || !active) return;
+    const navRect = nav.getBoundingClientRect();
+    const actRect = active.getBoundingClientRect();
+    if (!actRect.width) return;
+    ind.style.width = `${actRect.width}px`;
+    ind.style.transform = `translate3d(${actRect.left - navRect.left - 3}px, 0, 0)`;
+  }
+
+  function switchTab(tab) {
+    state.activeTab = tab;
+    document.querySelectorAll(".stage-tab").forEach((b) => {
+      const active = b.dataset.tab === tab;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", String(active));
+    });
+
+    const isSettings = tab === "settings";
+    $("tab-settings").classList.toggle("active", isSettings);
+
+    const hasDev = Boolean(state.selectedId && state.devices.some((d) => d.id === state.selectedId));
+    $("empty-device-state").classList.toggle("hidden", isSettings || hasDev);
+    $("device-workspace").classList.toggle("hidden", isSettings || !hasDev);
+
+    if (!isSettings) {
+      ["control", "screen", "location", "media", "messages", "mdm", "device-settings"].forEach((t) => {
+        const panel = $(`tab-${t}`);
+        if (panel) panel.classList.toggle("active", t === tab);
+      });
+    }
+
+    requestAnimationFrame(updateStageTabIndicator);
+    if (tab === "location") renderLocationPanel();
+    if (tab === "device-settings") loadLiveDeviceSettings();
+    if (tab === "settings") loadSettingsPage();
+  }
+
+  document.querySelectorAll(".stage-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  window.addEventListener("resize", () => requestAnimationFrame(updateStageTabIndicator));
+  if (typeof ResizeObserver !== "undefined") {
+    const segNavEl = document.querySelector(".seg-nav");
+    if (segNavEl) new ResizeObserver(() => requestAnimationFrame(updateStageTabIndicator)).observe(segNavEl);
+  }
+
+  // Inner switcher on Photos & Files page
+  function switchMediaView(view) {
+    document.querySelectorAll("[data-media-view]").forEach((b) => b.classList.toggle("active", b.dataset.mediaView === view));
+    ["gallery", "files"].forEach((v) => {
+      const sub = $(`subview-${v}`);
+      if (sub) sub.classList.toggle("active", v === view);
+    });
+    $("media-toolbar-gallery").classList.toggle("hidden", view !== "gallery");
+    if (view === "files" && state.selectedId && !state.filesCache.length) loadFilesAt();
+  }
+  document.querySelectorAll("[data-media-view]").forEach((btn) => {
+    btn.addEventListener("click", () => switchMediaView(btn.dataset.mediaView));
+  });
+
+  $("btn-empty-settings").addEventListener("click", () => switchTab("settings"));
+  $("btn-open-screen-tab").addEventListener("click", () => switchTab("screen"));
+  $("btn-hero-files").addEventListener("click", () => { switchTab("media"); switchMediaView("files"); });
+  $("btn-hero-location").addEventListener("click", () => switchTab("location"));
+  $("btn-hero-torch").addEventListener("click", () => {
+    state.torchOn = !state.torchOn;
+    $("btn-hero-torch").classList.toggle("btn-primary", state.torchOn);
+    $("btn-hero-torch").classList.toggle("btn-secondary", !state.torchOn);
+    sendCommand("torch", { enabled: state.torchOn });
+  });
+  $("btn-side-unlock").addEventListener("click", () => $("btn-unlock-device").click());
+
+  async function sendSettingToggle(setting, enabled) {
+    if (!state.selectedId) {
+      showToast("Select a device first");
+      return;
+    }
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/toggle`, {
+        method: "POST",
+        body: JSON.stringify({ setting, enabled }),
+      });
+      if (!res.ok) showToast(res.detail || `Could not toggle ${setting}`);
+      else showToast(`${setting.replace("_", " ").toUpperCase()} turned ${enabled ? "ON" : "OFF"}${res.via === "adb" ? " (ADB)" : ""}`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  $("side-toggle-gps").addEventListener("change", (e) => sendSettingToggle("gps", e.target.checked));
+  $("side-toggle-ring").addEventListener("change", (e) => {
+    state.ringOn = e.target.checked;
+    sendSettingToggle("ring", state.ringOn);
+  });
+  $("side-toggle-vibrate").addEventListener("change", (e) => {
+    state.vibrateOn = e.target.checked;
+    sendSettingToggle("vibrate", state.vibrateOn);
+  });
+  $("side-toggle-dev").addEventListener("change", (e) => sendSettingToggle("developer", e.target.checked));
+  $("side-toggle-wadb").addEventListener("change", (e) => sendSettingToggle("wireless_adb", e.target.checked));
+
+  function updateHeroClock() {
+    const now = new Date();
+    const clk = $("hero-clock");
+    const dt = $("hero-date");
+    if (clk) clk.textContent = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    if (dt) dt.textContent = now.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  }
+  updateHeroClock();
+  setInterval(updateHeroClock, 15000);
+
+  function formatUptime(sec) {
+    const s = Number(sec || 0);
+    if (!s) return "--";
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${m}m`;
+  }
+
+  // ---- Auto-Session Init (No Sign-In Required) ----
+  async function init() {
+    syncThemeButton();
+    syncMotionSwitch();
+    requestAnimationFrame(updateStageTabIndicator);
+
+    if (state.token) {
+      try {
+        const me = await api("/api/auth/me");
+        state.user = me.user;
+        enterApp();
+        return;
+      } catch {
+        state.token = "";
+        localStorage.removeItem("fp_token");
+      }
+    }
+
+    try {
+      const session = await api("/api/auth/session");
+      state.token = session.token;
+      state.user = session.user;
+      localStorage.setItem("fp_token", state.token);
+      enterApp();
+    } catch (err) {
+      showToast(err.message || "Unable to start local D-argo session");
+    }
+  }
+
+  function enterApp() {
+    connectWS();
+    refreshDevices();
+    refreshTunnelStatus();
+    if (!state.tunnelPollStarted) {
+      state.tunnelPollStarted = true;
+      setInterval(refreshTunnelStatus, 8000);
+    }
+    if (!state.syncTimerStarted) {
+      state.syncTimerStarted = true;
+      setInterval(() => {
+        const dev = state.devices.find((d) => d.id === state.selectedId);
+        if (dev && dev.online) {
+          sendCommand("refresh_telemetry");
+        }
+      }, 10000);
+    }
+  }
+
+  async function refreshTunnelStatus() {
+    if (!state.token) return;
+    try {
+      const t = await api("/api/tunnel/status");
+      const pill = $("tunnel-status-pill");
+      if (t.public_url) {
+        pill.textContent = "Tunnel Ready";
+        pill.title = t.public_url;
+        pill.className = "pill pill-online";
+      } else if (t.running) {
+        pill.textContent = "Tunnel Connecting";
+        pill.className = "pill pill-connecting";
+      } else {
+        pill.textContent = "Local Wi-Fi";
+        pill.title = t.error || "Tunnel inactive";
+        pill.className = "pill pill-muted";
+      }
+    } catch {}
+  }
+
+  // ---- WebSocket Relay ----
+  function connectWS() {
+    if (state.ws) {
+      try { state.ws.close(); } catch {}
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws/client?token=${encodeURIComponent(state.token)}`);
+    state.ws = ws;
+
+    ws.onopen = () => {
+      const pill = $("ws-status-pill");
+      pill.textContent = "Online";
+      pill.className = "pill pill-online";
+      if (state.selectedId) {
+        ws.send(JSON.stringify({ type: "request_cached_frame", device_id: state.selectedId }));
+      }
+    };
+
+    ws.onclose = () => {
+      const pill = $("ws-status-pill");
+      pill.textContent = "Reconnecting";
+      pill.className = "pill pill-connecting";
+      if (state.token) {
+        clearTimeout(state.reconnectTimer);
+        state.reconnectTimer = setTimeout(connectWS, 2500);
+      }
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        handleWsMessage(JSON.parse(event.data));
+      } catch {}
+    };
+  }
+
+  function handleWsMessage(msg) {
+    if (msg.type === "snapshot") {
+      state.devices = msg.devices || [];
+      renderDeviceList();
+      selectInitialDevice();
+      return;
+    }
+
+    if (msg.type === "device_status") {
+      const dev = state.devices.find((d) => d.id === msg.device_id);
+      if (dev) {
+        dev.online = Boolean(msg.online);
+        dev.last_seen = msg.timestamp || dev.last_seen;
+        if (msg.hello && msg.hello.telemetry) dev.last_telemetry = msg.hello.telemetry;
+        if (msg.hello && msg.hello.capabilities) dev.capabilities = msg.hello.capabilities;
+        renderDeviceList();
+        if (state.selectedId === msg.device_id) renderSelectedDevice();
+      } else {
+        refreshDevices();
+      }
+      return;
+    }
+
+    if (msg.type === "telemetry") {
+      const dev = state.devices.find((d) => d.id === msg.device_id);
+      if (dev) {
+        dev.last_telemetry = msg.telemetry || {};
+        if (msg.capabilities) dev.capabilities = msg.capabilities;
+        dev.last_seen = msg.timestamp || dev.last_seen;
+        dev.online = true;
+        renderDeviceList();
+        if (state.selectedId === msg.device_id) renderSelectedDevice();
+      }
+      return;
+    }
+
+    if (msg.type === "location_update") {
+      const dev = state.devices.find((d) => d.id === msg.device_id);
+      if (dev) {
+        dev.last_location = msg.location;
+        if (state.selectedId === msg.device_id) {
+          state.locationsCache.unshift(msg.location);
+          renderLocationPanel();
+        }
+      }
+      return;
+    }
+
+    if (msg.type === "screen_frame" && msg.device_id === state.selectedId) {
+      drawScreenFrame(msg.image, msg.width, msg.height);
+      return;
+    }
+    if (msg.type === "ui_tree" && msg.device_id === state.selectedId) {
+      renderUiTree(msg.data || []);
+      return;
+    }
+    if (msg.type === "apps" && msg.device_id === state.selectedId) {
+      state.appsCache = msg.data || [];
+      renderAppsList();
+      return;
+    }
+    if (msg.type === "notifications" && msg.device_id === state.selectedId) {
+      renderNotifications(msg.data || []);
+      return;
+    }
+    if (msg.type === "social_messages" && msg.device_id === state.selectedId) {
+      state.socialCache = msg.data || [];
+      renderSocialMessages();
+      return;
+    }
+    if (msg.type === "social_message" && msg.device_id === state.selectedId && msg.data) {
+      state.socialCache.unshift(msg.data);
+      if (state.socialCache.length > 200) state.socialCache.pop();
+      renderSocialMessages();
+      showToast(`${msg.data.app}: ${msg.data.sender}`);
+      return;
+    }
+    if (msg.type === "clipboard" && msg.device_id === state.selectedId) {
+      $("clipboard-input").value = (msg.data && msg.data.text) || "";
+      showToast("Clipboard synced from phone");
+      return;
+    }
+    if (msg.type === "messages" && msg.device_id === state.selectedId) {
+      state.smsCache = msg.data || [];
+      renderSmsList();
+      return;
+    }
+    if (msg.type === "media_list" && msg.device_id === state.selectedId) {
+      state.mediaCache = msg.data || [];
+      renderMediaGrid();
+      return;
+    }
+    if (msg.type === "files_list" && msg.device_id === state.selectedId) {
+      if (msg.meta && msg.meta.path) $("file-current-path").value = msg.meta.path;
+      state.filesCache = msg.data || [];
+      renderFilesList();
+      return;
+    }
+    if (msg.type === "file_text" && msg.device_id === state.selectedId) {
+      const info = msg.data || {};
+      state.editingFilePath = info.path || "";
+      $("editor-file-path").textContent = state.editingFilePath;
+      $("editor-file-content").value = info.content || "";
+      $("file-editor-dialog").showModal();
+      return;
+    }
+    if (msg.type === "file_ready" && msg.device_id === state.selectedId) {
+      handleFileReady(msg);
+      return;
+    }
+    if (msg.type === "command_result" && msg.device_id === state.selectedId) {
+      if (!msg.ok && msg.message) showToast(`Error: ${msg.message}`);
+      else if (msg.message) showToast(msg.message);
+      return;
+    }
+    if (msg.type === "error") showToast(msg.message || "Command failed");
+  }
+
+  function sendCommand(command, params = {}) {
+    if (!state.selectedId) {
+      showToast("Select a device first");
+      return;
+    }
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      api(`/api/devices/${encodeURIComponent(state.selectedId)}/command`, {
+        method: "POST",
+        body: JSON.stringify({ command, params }),
+      }).catch((e) => showToast(e.message));
+      return;
+    }
+    state.ws.send(JSON.stringify({ type: "command", device_id: state.selectedId, command, params }));
+  }
+
+  // ---- Devices & Selection ----
+  async function refreshDevices() {
+    try {
+      const res = await api("/api/devices");
+      state.devices = res.devices || [];
+      renderDeviceList();
+      selectInitialDevice();
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function selectInitialDevice() {
+    if (state.selectedId && state.devices.some((d) => d.id === state.selectedId)) {
+      selectDevice(state.selectedId);
+    } else if (state.devices.length > 0) {
+      selectDevice(state.devices[0].id);
+    } else {
+      state.selectedId = "";
+      switchTab(state.activeTab);
+    }
+  }
+
+  function renderDeviceList() {
+    const query = $("device-search").value.trim().toLowerCase();
+    const container = $("device-list");
+    container.replaceChildren();
+
+    const onlineCount = state.devices.filter((d) => d.online).length;
+    $("fleet-online-summary").textContent = `${onlineCount} of ${state.devices.length} online`;
+    $("fleet-pulse-dot").classList.toggle("active", onlineCount > 0);
+
+    const filtered = state.devices.filter((d) => {
+      const text = `${d.name} ${d.model} ${d.manufacturer}`.toLowerCase();
+      return !query || text.includes(query);
+    });
+
+    if (!filtered.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.style.padding = "6px 8px";
+      p.textContent = state.devices.length ? "No matching devices" : "No devices paired yet";
+      container.appendChild(p);
+      return;
+    }
+
+    for (const dev of filtered) {
+      const item = document.createElement("div");
+      item.className = "device-item" + (dev.id === state.selectedId ? " selected" : "");
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(dev.id === state.selectedId));
+
+      const iconBox = document.createElement("div");
+      iconBox.className = "device-side-icon";
+      iconBox.appendChild(svgEl('<rect x="6" y="2" width="12" height="20" rx="3"/><line x1="12" y1="18" x2="12.01" y2="18"/>', "icon-sm"));
+
+      const info = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = dev.name || dev.model || "Android";
+      const sub = document.createElement("div");
+      sub.className = "muted small";
+      const tel = dev.last_telemetry || {};
+      sub.textContent = dev.online ? `${tel.carrier || tel.network_type || "Connected"}` : "Offline";
+      info.appendChild(title);
+      info.appendChild(sub);
+
+      const bat = document.createElement("span");
+      bat.className = "dev-bat" + (dev.online ? "" : " off");
+      bat.textContent = tel.battery !== undefined ? `${tel.battery}%` : (dev.online ? "ON" : "Off");
+
+      item.appendChild(iconBox);
+      item.appendChild(info);
+      item.appendChild(bat);
+      item.addEventListener("click", () => selectDevice(dev.id));
+      container.appendChild(item);
+    }
+  }
+
+  async function selectDevice(deviceId) {
+    state.selectedId = deviceId;
+    localStorage.setItem("fp_selected_device", deviceId);
+    state.hasFrame = false;
+    $("screen-placeholder").classList.remove("hidden");
+    const canvas = $("screen-canvas");
+    canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+
+    renderDeviceList();
+    renderSelectedDevice();
+    switchTab(state.activeTab);
+
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: "request_cached_frame", device_id: deviceId }));
+    }
+
+    try {
+      const [locRes, logRes] = await Promise.all([
+        api(`/api/devices/${encodeURIComponent(deviceId)}/locations?limit=60`),
+        api(`/api/devices/${encodeURIComponent(deviceId)}/logs?limit=40`),
+      ]);
+      state.locationsCache = locRes.locations || [];
+      renderLocationPanel();
+      renderAuditLogs(logRes.logs || []);
+    } catch {}
+  }
+
+  function renderSelectedDevice() {
+    const dev = state.devices.find((d) => d.id === state.selectedId);
+    if (!dev) return;
+
+    const tel = dev.last_telemetry || {};
+    const caps = dev.capabilities || {};
+
+    $("selected-name").textContent = dev.name || dev.model || "Android Device";
+    $("selected-dot").className = "status-dot" + (dev.online ? " online" : "");
+    const onlineBadge = $("selected-online-badge");
+    onlineBadge.textContent = dev.online ? "Online" : "Offline";
+    onlineBadge.className = "pill " + (dev.online ? "pill-online" : "pill-offline");
+    $("selected-net-badge").textContent = tel.network_type || "No Network";
+    $("selected-meta").textContent = `${dev.manufacturer || ""} ${dev.model || ""} • Android ${dev.android_version || "?"} • ID ${dev.id.slice(0, 8)}`;
+
+    $("tel-battery").textContent = tel.battery !== undefined ? `${tel.battery}%${tel.charging ? " ⚡" : ""}` : "--%";
+    const pct = tel.battery !== undefined ? Math.max(0, Math.min(100, Number(tel.battery))) : 0;
+    const fill = $("tel-battery-fill");
+    fill.style.width = `${pct}%`;
+    fill.style.backgroundColor = pct <= 20 ? "var(--danger)" : pct <= 45 ? "var(--warn)" : "var(--ok)";
+
+    $("tel-network").textContent = tel.network_detail || tel.network_type || "--";
+    $("tel-ringer").textContent = tel.ringer_mode || "--";
+    $("tel-seen").textContent = formatTime(dev.last_seen);
+
+    renderPermissions(caps);
+    updateGpsBanner(caps);
+    syncLocationControls(caps);
+    syncPasscodeStatus(dev);
+    renderMobileInfo(dev, tel, caps);
+  }
+
+  function renderMobileInfo(dev, tel, caps) {
+    const pct = tel.battery !== undefined ? Math.max(0, Math.min(100, Number(tel.battery))) : 0;
+    $("hero-phone-title").textContent = dev.name || dev.model || "Live Device";
+    $("hero-phone-sub").textContent = dev.online ? `${tel.network_type || "Online"} • ${tel.carrier || "Connected"}` : "Offline";
+    $("hero-sim-text").textContent = tel.carrier || tel.network_type || "Wi-Fi";
+    $("hero-bat-top").textContent = tel.battery !== undefined ? `${pct}%${tel.charging ? " ⚡" : ""}` : "--%";
+    $("hero-ring-pct").textContent = tel.battery !== undefined ? `${pct}%` : "--%";
+    $("hero-ring-state").textContent = tel.charging ? (tel.charge_type || "Charging") : (dev.online ? "Online" : "Offline");
+
+    const prog = $("hero-bat-ring-prog");
+    if (prog) {
+      const circ = 289;
+      prog.style.strokeDashoffset = String(circ - (circ * pct) / 100);
+      prog.style.stroke = pct <= 20 ? "#ff453a" : pct <= 45 ? "#ff9f0a" : "#34c759";
+    }
+
+    const gpsOn = tel.gps_enabled !== undefined ? Boolean(tel.gps_enabled) : Boolean(caps.gps_enabled);
+    const devOn = Boolean(tel.developer_enabled);
+    const wadbOn = Boolean(tel.wireless_adb_enabled);
+
+    $("hero-gps-pill").classList.toggle("on", gpsOn);
+    $("hero-dev-pill").classList.toggle("on", devOn);
+    $("hero-wadb-pill").classList.toggle("on", wadbOn);
+
+    // Sync sidebar toggle switches
+    $("side-toggle-gps").checked = gpsOn;
+    $("side-toggle-dev").checked = devOn;
+    $("side-toggle-wadb").checked = wadbOn;
+    $("side-toggle-ring").checked = state.ringOn;
+    $("side-toggle-vibrate").checked = state.vibrateOn;
+
+    // Rich Mobile Info cards
+    $("info-screen-state").textContent = tel.screen_on === undefined ? "Screen --" : (tel.screen_on ? "Screen On" : "Screen Off");
+    $("info-screen-state").className = "pill " + (tel.screen_on ? "pill-online" : "pill-muted");
+    $("info-bat-health").textContent = tel.battery_health || "Good";
+    const tempTxt = tel.battery_temp_c ? `${tel.battery_temp_c}°C` : "--°C";
+    const voltTxt = tel.battery_voltage_mv ? `${tel.battery_voltage_mv} mV` : "-- mV";
+    $("info-bat-detail").textContent = `${tempTxt} • ${voltTxt} • ${tel.charge_type || (tel.charging ? "Charging" : "Battery")}`;
+
+    const sims = Array.isArray(tel.sims) ? tel.sims : [];
+    $("info-sim-carrier").textContent = tel.carrier || tel.network_type || "Wi-Fi";
+    $("info-sim-detail").textContent = sims.length
+      ? sims.map((s) => `SIM ${s.slot}: ${s.carrier}${s.country ? " (" + s.country + ")" : ""}`).join(" • ")
+      : (tel.network_detail || tel.network_type || "No SIM detail");
+
+    $("info-storage").textContent = tel.storage_total_gb ? `${tel.storage_free_gb} / ${tel.storage_total_gb} GB` : "--";
+    $("info-storage-sub").textContent = tel.storage_total_gb ? "Free / Total internal" : "Tap Refresh on device";
+    $("info-ram").textContent = tel.ram_total_gb ? `${tel.ram_free_gb} / ${tel.ram_total_gb} GB` : "--";
+    $("info-os").textContent = `Android ${dev.android_version || tel.android_version || "?"}${tel.sdk_int ? " (SDK " + tel.sdk_int + ")" : ""}`;
+    $("info-patch").textContent = tel.security_patch ? `Patch ${tel.security_patch}` : `${dev.manufacturer || ""} ${dev.model || ""}`.trim();
+    $("info-toggles").textContent = `GPS ${gpsOn ? "ON" : "OFF"} • Dev ${devOn ? "ON" : "OFF"}`;
+    $("info-uptime").textContent = `ADB Wi-Fi ${wadbOn ? "ON" : "OFF"} • Up ${formatUptime(tel.uptime_sec)}`;
+  }
+
+  // ---- Saved Passcode & Unlock + Stop All Actions ----
+  function syncPasscodeStatus(dev) {
+    const pill = $("passcode-status-pill");
+    if (!pill || !dev) return;
+    const saved = Boolean(dev.has_passcode);
+    pill.textContent = saved ? "Saved ✓" : "Not Saved";
+    pill.className = "pill " + (saved ? "pill-online" : "pill-muted");
+  }
+
+  $("btn-toggle-passcode-vis").addEventListener("click", () => {
+    const inp = $("device-passcode-input");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    $("btn-toggle-passcode-vis").textContent = show ? "Hide" : "Show";
+  });
+
+  $("passcode-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.selectedId) return showToast("Select a device first");
+    const passcode = $("device-passcode-input").value.trim();
+    if (!passcode) return showToast("Enter a PIN or password first");
+    try {
+      await api(`/api/devices/${encodeURIComponent(state.selectedId)}/passcode`, {
+        method: "PUT",
+        body: JSON.stringify({ passcode }),
+      });
+      $("device-passcode-input").value = "";
+      const dev = state.devices.find((d) => d.id === state.selectedId);
+      if (dev) { dev.has_passcode = true; syncPasscodeStatus(dev); }
+      showToast("Device passcode saved locally");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  $("btn-clear-passcode").addEventListener("click", async () => {
+    if (!state.selectedId) return;
+    try {
+      await api(`/api/devices/${encodeURIComponent(state.selectedId)}/passcode`, { method: "DELETE" });
+      const dev = state.devices.find((d) => d.id === state.selectedId);
+      if (dev) { dev.has_passcode = false; syncPasscodeStatus(dev); }
+      showToast("Saved passcode cleared");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  $("btn-unlock-device").addEventListener("click", async () => {
+    if (!state.selectedId) return showToast("Select a device first");
+    const inlineCode = $("device-passcode-input").value.trim();
+    try {
+      showToast("Unlocking phone...");
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/unlock`, {
+        method: "POST",
+        body: JSON.stringify(inlineCode ? { passcode: inlineCode } : {}),
+      });
+      showToast(res.via === "adb" ? `Unlocked via ADB (${res.adb_serial})` : (res.detail || "Unlock command sent"));
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  async function triggerStopAllActions() {
+    if (!state.selectedId) return showToast("Select a device first");
+    state.torchOn = false;
+    state.ringOn = false;
+    state.vibrateOn = false;
+    $("btn-hero-torch").classList.remove("btn-primary");
+    $("btn-hero-torch").classList.add("btn-secondary");
+    $("side-toggle-ring").checked = false;
+    $("side-toggle-vibrate").checked = false;
+    try {
+      await api(`/api/devices/${encodeURIComponent(state.selectedId)}/stop-all`, { method: "POST" });
+      showToast("Stopped all active actions on device");
+    } catch (err) {
+      sendCommand("stop_ring");
+      sendCommand("stop_screen");
+      sendCommand("stop_video");
+      showToast(err.message);
+    }
+  }
+  $("btn-banner-stop-all").addEventListener("click", triggerStopAllActions);
+
+  // ---- Remote Permission Push (Push Missing vs Push All) ----
+  async function pushPermission(permKey = "all", enableGps = false, onlyMissing = false) {
+    if (!state.selectedId) {
+      showToast("Select a device first");
+      return;
+    }
+    try {
+      const label = onlyMissing ? "missing permissions" : (permKey === "all" ? "all permissions" : permKey);
+      showToast(`Pushing ${label}...`);
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/permissions/push`, {
+        method: "POST",
+        body: JSON.stringify({
+          permission: permKey,
+          only_missing: onlyMissing,
+          enable_gps: enableGps || permKey === "all" || permKey === "gps" || permKey === "location",
+        }),
+      });
+      if (res.mode === "adb") {
+        const okCount = (res.results || []).filter((r) => r.ok).length;
+        showToast(res.results.length ? `ADB granted ${okCount}/${res.results.length} on ${res.adb_serial}` : "All permissions already granted!");
+      } else {
+        showToast(res.results && res.results[0] ? res.results[0].detail : "Prompt sent to phone");
+      }
+      sendCommand("refresh_telemetry");
+      sendCommand("get_location");
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  function renderPermissions(caps) {
+    // Compact Dashboard switches (top 6 most useful)
+    const dashGrid = $("dash-permissions-grid");
+    dashGrid.replaceChildren();
+    const dashKeys = ["location", "gps", "accessibility", "all_files", "camera", "notifications"];
+    for (const def of PERM_DEFS.filter((d) => dashKeys.includes(d.key))) {
+      const capName = def.cap || def.key;
+      const granted = Boolean(caps[capName]);
+      const card = document.createElement("label");
+      card.className = "tog-card";
+      const span = document.createElement("span");
+      span.textContent = def.short;
+      const sw = document.createElement("input");
+      sw.type = "checkbox";
+      sw.className = "ios-switch";
+      sw.checked = granted;
+      sw.addEventListener("change", (e) => {
+        if (!granted) {
+          e.preventDefault();
+          sw.checked = false;
+          pushPermission(def.key, def.key === "gps" || def.key === "location");
+        } else {
+          sw.checked = true;
+          showToast(`${def.short} is already granted`);
+        }
+      });
+      card.appendChild(span);
+      card.appendChild(sw);
+      dashGrid.appendChild(card);
+    }
+
+    // Full Permissions page matrix
+    const matrix = $("permissions-matrix");
+    matrix.replaceChildren();
+    for (const def of PERM_DEFS) {
+      const capName = def.cap || def.key;
+      const granted = Boolean(caps[capName]);
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const left = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = def.label;
+      left.appendChild(title);
+
+      const right = document.createElement("div");
+      right.className = "btn-group";
+      const pill = document.createElement("span");
+      pill.className = "pill " + (granted ? "pill-online" : "pill-muted");
+      pill.textContent = granted ? "Granted" : "Missing";
+      right.appendChild(pill);
+
+      if (!granted && def.key !== "device_owner" && def.key !== "screen") {
+        const pushBtn = document.createElement("button");
+        pushBtn.type = "button";
+        pushBtn.className = "btn btn-primary btn-sm";
+        pushBtn.textContent = "Push";
+        pushBtn.addEventListener("click", () => pushPermission(def.key, def.key === "gps" || def.key === "location"));
+        right.appendChild(pushBtn);
+      }
+      row.appendChild(left);
+      row.appendChild(right);
+      matrix.appendChild(row);
+    }
+  }
+
+  $("btn-dash-push-missing").addEventListener("click", () => pushPermission("all", true, true));
+  $("btn-dash-push-perms").addEventListener("click", () => pushPermission("all", true, false));
+  $("btn-push-missing-perms").addEventListener("click", () => pushPermission("all", true, true));
+  $("btn-push-all-perms").addEventListener("click", () => pushPermission("all", true, false));
+  $("btn-enable-gps").addEventListener("click", () => pushPermission("gps", true, false));
+
+  // ---- One-Click Load Everything ----
+  $("btn-load-everything").addEventListener("click", () => {
+    if (!state.selectedId) return showToast("Select a device first");
+    showToast("Syncing everything from device...");
+    sendCommand("refresh_telemetry");
+    sendCommand("list_apps");
+    sendCommand("list_messages", { limit: 100 });
+    sendCommand("get_social_messages");
+    sendCommand("get_notifications");
+    sendCommand("list_media", { kind: "all", limit: 100 });
+    sendCommand("list_files", { path: $("file-current-path").value || "/storage/emulated/0" });
+    sendCommand("get_location");
+  });
+
+  // ---- APK Installer & Device/APK Settings ----
+  $("install-apk-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.selectedId) return showToast("Select a device first");
+    const file = $("install-apk-input").files && $("install-apk-input").files[0];
+    if (!file) return;
+    const statusPill = $("apk-install-status");
+    statusPill.textContent = "Installing...";
+    statusPill.className = "pill pill-connecting";
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const res = await fetch(`/api/devices/${encodeURIComponent(state.selectedId)}/install-apk`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.token}` },
+        body: fd,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        statusPill.textContent = "Failed";
+        statusPill.className = "pill pill-offline";
+        return showToast(data.detail || "APK install failed");
+      }
+      statusPill.textContent = data.via === "adb" ? "Installed ✓" : "Sent to Phone";
+      statusPill.className = "pill pill-online";
+      $("install-apk-input").value = "";
+      showToast(data.via === "adb" ? `Installed ${data.filename} via ADB` : data.detail);
+    } catch (err) {
+      statusPill.textContent = "Error";
+      statusPill.className = "pill pill-offline";
+      showToast(err.message);
+    }
+  });
+
+  const apkDrop = $("install-apk-form");
+  ["dragenter", "dragover"].forEach((ev) => apkDrop.addEventListener(ev, (e) => { e.preventDefault(); apkDrop.classList.add("drag-over"); }));
+  ["dragleave", "drop"].forEach((ev) => apkDrop.addEventListener(ev, (e) => { e.preventDefault(); apkDrop.classList.remove("drag-over"); }));
+  apkDrop.addEventListener("drop", (e) => {
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) {
+      $("install-apk-input").files = files;
+      showToast(`Ready to install ${files[0].name}`);
+    }
+  });
+
+  document.querySelectorAll("[data-open-set]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.selectedId) return showToast("Select a device first");
+      const section = btn.dataset.openSet;
+      try {
+        const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/open-settings`, {
+          method: "POST",
+          body: JSON.stringify({ section }),
+        });
+        showToast(res.detail || `Opening ${section} settings`);
+      } catch (err) {
+        showToast(err.message);
+      }
+    });
+  });
+  $("btn-open-agent-info").addEventListener("click", async () => {
+    if (!state.selectedId) return showToast("Select a device first");
+    const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/open-settings`, {
+      method: "POST",
+      body: JSON.stringify({ section: "app_info" }),
+    });
+    showToast(res.detail || "Opened App Info");
+  });
+  $("btn-agent-refresh-tel").addEventListener("click", () => sendCommand("refresh_telemetry"));
+  $("btn-agent-open-perms").addEventListener("click", () => sendCommand("open_permissions"));
+  $("btn-agent-battery-set").addEventListener("click", async () => {
+    if (!state.selectedId) return showToast("Select a device first");
+    const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/open-settings`, {
+      method: "POST",
+      body: JSON.stringify({ section: "battery" }),
+    });
+    showToast(res.detail || "Opened Battery Settings");
+  });
+  document.querySelectorAll("[data-stream-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.streamPreset;
+      if (p === "eco") { state.streamFps = 4; state.streamQuality = 45; }
+      else if (p === "smooth") { state.streamFps = 15; state.streamQuality = 65; }
+      else { state.streamFps = 8; state.streamQuality = 58; }
+      document.querySelectorAll("[data-stream-preset]").forEach((b) => {
+        b.classList.toggle("btn-primary", b === btn);
+        b.classList.toggle("btn-secondary", b !== btn);
+      });
+      const pill = $("stream-fps-pill");
+      if (pill) pill.textContent = `${state.streamFps} fps`;
+      showToast(`Stream preset set (${state.streamFps} fps)`);
+    });
+  });
+
+  $("btn-screen-unlock").addEventListener("click", () => $("btn-unlock-device").click());
+
+  // ---- Live Android Device Settings (Read & Modify Inside Windows App) ----
+  async function loadLiveDeviceSettings() {
+    if (!state.selectedId) return;
+    const badge = $("live-settings-source");
+    const note = $("live-settings-note");
+    badge.textContent = "Loading...";
+    badge.className = "pill pill-connecting";
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/system-settings`);
+      const st = res.settings || {};
+      if ($("sys-wifi")) $("sys-wifi").checked = Boolean(st.wifi_on);
+      if ($("sys-bluetooth")) $("sys-bluetooth").checked = Boolean(st.bluetooth_on);
+      if ($("sys-mobile-data")) $("sys-mobile-data").checked = Boolean(st.mobile_data);
+      if ($("sys-airplane")) $("sys-airplane").checked = Boolean(st.airplane_mode_on);
+      if ($("sys-gps")) $("sys-gps").checked = Boolean(st.gps_enabled);
+      if ($("sys-developer")) $("sys-developer").checked = Boolean(st.developer_enabled);
+      if ($("sys-wireless-adb")) $("sys-wireless-adb").checked = Boolean(st.wireless_adb_enabled);
+      if ($("sys-auto-rotate")) $("sys-auto-rotate").checked = Boolean(st.auto_rotate);
+      if ($("sys-auto-brightness")) $("sys-auto-brightness").checked = Boolean(st.auto_brightness);
+      if ($("sys-auto-time")) $("sys-auto-time").checked = Boolean(st.auto_time);
+      if (st.screen_brightness !== undefined) {
+        $("sys-brightness").value = String(st.screen_brightness);
+        $("sys-brightness-val").textContent = `${st.screen_brightness} / 255`;
+      }
+      if (st.screen_off_timeout) $("sys-timeout").value = String(st.screen_off_timeout);
+      if (st.font_scale) $("sys-font-scale").value = String(Number(st.font_scale).toFixed(st.font_scale === 1 ? 1 : 2)).replace(/\.00$/, ".0");
+      if (st.animator_duration_scale !== undefined) $("sys-animator-scale").value = String(st.animator_duration_scale);
+
+      if (res.source === "adb") {
+        badge.textContent = `Live ADB (${res.adb_serial})`;
+        badge.className = "pill pill-online";
+        note.classList.add("hidden");
+        $("sys-build-meta").textContent = `${st.device_name || "Android"} • Android ${st.android_ver || "?"} • Build ${st.build_id || "--"}`;
+      } else {
+        badge.textContent = "Telemetry Only";
+        badge.className = "pill pill-muted";
+        note.textContent = res.note || "Connect ADB for full live settings control.";
+        note.classList.remove("hidden");
+      }
+    } catch (err) {
+      badge.textContent = "Offline";
+      badge.className = "pill pill-offline";
+      showToast(err.message);
+    }
+  }
+
+  async function putLiveSetting(key, value) {
+    if (!state.selectedId) return showToast("Select a device first");
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/system-settings`, {
+        method: "PUT",
+        body: JSON.stringify({ key, value }),
+      });
+      showToast(res.detail || `Updated ${key}`);
+      sendCommand("refresh_telemetry");
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  $("btn-refresh-live-settings").addEventListener("click", loadLiveDeviceSettings);
+  document.querySelectorAll("[data-sys-toggle]").forEach((sw) => {
+    sw.addEventListener("change", () => putLiveSetting(sw.dataset.sysToggle, sw.checked));
+  });
+  $("sys-brightness").addEventListener("input", (e) => {
+    $("sys-brightness-val").textContent = `${e.target.value} / 255`;
+  });
+  $("sys-brightness").addEventListener("change", (e) => putLiveSetting("brightness", Number(e.target.value)));
+  $("sys-timeout").addEventListener("change", (e) => putLiveSetting("screen_off_timeout", Number(e.target.value)));
+  $("sys-font-scale").addEventListener("change", (e) => putLiveSetting("font_scale", Number(e.target.value)));
+  $("sys-animator-scale").addEventListener("change", (e) => putLiveSetting("animator_scale", Number(e.target.value)));
+
+  // ---- Screen Mirror + Touch Ripples ----
+  function drawScreenFrame(base64Img, w, h) {
+    if (!base64Img) return;
+    const canvas = $("screen-canvas");
+    const ctx = canvas.getContext("2d");
+    const img = new Image();
+    img.onload = () => {
+      state.screenWidth = w || img.naturalWidth || 1080;
+      state.screenHeight = h || img.naturalHeight || 2400;
+      const ratio = img.naturalHeight / Math.max(1, img.naturalWidth);
+      canvas.width = 360;
+      canvas.height = Math.round(360 * ratio);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      state.hasFrame = true;
+      $("screen-placeholder").classList.add("hidden");
+    };
+    img.src = base64Img.startsWith("data:") ? base64Img : `data:image/jpeg;base64,${base64Img}`;
+  }
+
+  function getNormalizedCoords(canvas, clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
+      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
+    };
+  }
+
+  function spawnTapRipple(nx, ny) {
+    const layer = $("touch-fx-layer");
+    const r = document.createElement("span");
+    r.className = "tap-ripple";
+    r.style.left = `${nx * 100}%`;
+    r.style.top = `${ny * 100}%`;
+    layer.appendChild(r);
+    setTimeout(() => r.remove(), 480);
+  }
+
+  function spawnSwipeTrail(x1, y1, x2, y2) {
+    const layer = $("touch-fx-layer");
+    const rect = layer.getBoundingClientRect();
+    const px1 = x1 * rect.width;
+    const py1 = y1 * rect.height;
+    const px2 = x2 * rect.width;
+    const py2 = y2 * rect.height;
+    const line = document.createElement("span");
+    line.className = "swipe-line";
+    line.style.left = `${px1}px`;
+    line.style.top = `${py1}px`;
+    line.style.width = `${Math.hypot(px2 - px1, py2 - py1)}px`;
+    line.style.transform = `rotate(${Math.atan2(py2 - py1, px2 - px1) * (180 / Math.PI)}deg)`;
+    layer.appendChild(line);
+    setTimeout(() => line.remove(), 500);
+  }
+
+  const screenCanvas = $("screen-canvas");
+  screenCanvas.addEventListener("pointerdown", (e) => {
+    screenCanvas.setPointerCapture(e.pointerId);
+    state.dragStart = { coords: getNormalizedCoords(screenCanvas, e.clientX, e.clientY), time: performance.now() };
+  });
+  screenCanvas.addEventListener("pointerup", (e) => {
+    if (!state.dragStart) return;
+    const end = getNormalizedCoords(screenCanvas, e.clientX, e.clientY);
+    const start = state.dragStart.coords;
+    const dist = Math.hypot(end.x - start.x, end.y - start.y);
+    const elapsed = Math.max(80, Math.min(1000, Math.round(performance.now() - state.dragStart.time)));
+    state.dragStart = null;
+    if (dist < 0.025) {
+      spawnTapRipple(start.x, start.y);
+      sendCommand("tap", { x: start.x, y: start.y });
+    } else {
+      spawnSwipeTrail(start.x, start.y, end.x, end.y);
+      sendCommand("swipe", { x1: start.x, y1: start.y, x2: end.x, y2: end.y, duration_ms: elapsed });
+    }
+  });
+
+  // ---- Control Buttons & Forms ----
+  document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const params = {};
+      for (const [k, v] of Object.entries(btn.dataset)) {
+        if (k.startsWith("param")) {
+          const key = k.slice(5).replace(/^[A-Z]/, (c) => c.toLowerCase());
+          params[key] = v === "true" ? true : v === "false" ? false : v;
+        }
+      }
+      sendCommand(btn.dataset.cmd, params);
+    });
+  });
+
+  $("btn-start-screen").addEventListener("click", () => sendCommand("start_screen", { fps: state.streamFps, quality: state.streamQuality }));
+  $("btn-stop-screen").addEventListener("click", () => sendCommand("stop_screen"));
+  $("btn-fetch-ui-tree").addEventListener("click", () => sendCommand("ui_tree"));
+  $("btn-refresh-tree").addEventListener("click", () => sendCommand("ui_tree"));
+  $("remote-text-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = $("remote-text-input").value;
+    if (!text) return;
+    sendCommand("text", { text });
+    $("remote-text-input").value = "";
+  });
+  $("clipboard-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    sendCommand("set_clipboard", { text: $("clipboard-input").value });
+  });
+  $("btn-get-clipboard").addEventListener("click", () => sendCommand("get_clipboard"));
+  async function runSmartAction(action, params = {}) {
+    if (!state.selectedId) return showToast("Select a device first");
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/action`, {
+        method: "POST",
+        body: JSON.stringify({ action, params }),
+      });
+      showToast(res.detail || `${action} sent`);
+    } catch (err) {
+      sendCommand(action, params);
+      showToast(err.message);
+    }
+  }
+
+  $("dial-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const num = $("dial-number").value.trim();
+    if (num) runSmartAction("dial", { number: num });
+  });
+  $("open-url-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const url = $("open-url-input").value.trim();
+    if (url) runSmartAction("open_url", { url });
+  });
+  $("vol-media").addEventListener("change", (e) => sendCommand("volume", { stream: "music", percent: Number(e.target.value) }));
+  $("vol-ring").addEventListener("change", (e) => sendCommand("volume", { stream: "ring", percent: Number(e.target.value) }));
+  $("btn-load-apps").addEventListener("click", () => sendCommand("list_apps"));
+  $("app-filter").addEventListener("input", renderAppsList);
+
+  function renderAppsList() {
+    const q = $("app-filter").value.trim().toLowerCase();
+    const container = $("apps-list");
+    container.replaceChildren();
+    const filtered = state.appsCache.filter((a) => !q || `${a.label} ${a.package}`.toLowerCase().includes(q));
+    if (!filtered.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.style.gridColumn = "1 / -1";
+      p.textContent = state.appsCache.length ? "No matching apps" : "Click Load Apps to view phone app icons & launch apps.";
+      container.appendChild(p);
+      return;
+    }
+    for (const app of filtered.slice(0, 120)) {
+      const card = document.createElement("div");
+      card.className = "app-card";
+      if (app.icon) {
+        const img = document.createElement("img");
+        img.className = "app-icon-img";
+        img.loading = "lazy";
+        img.src = `data:image/png;base64,${app.icon}`;
+        img.alt = app.label || app.package;
+        card.appendChild(img);
+      } else {
+        const fb = document.createElement("div");
+        fb.className = "app-icon-fallback";
+        fb.textContent = (app.label || app.package || "A").slice(0, 1).toUpperCase();
+        card.appendChild(fb);
+      }
+      const meta = document.createElement("div");
+      meta.className = "app-card-meta";
+      const name = document.createElement("strong");
+      name.textContent = app.label || app.package;
+      const pkg = document.createElement("span");
+      pkg.textContent = app.package;
+      meta.appendChild(name);
+      meta.appendChild(pkg);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.textContent = "Open";
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        runSmartAction("launch_app", { package: app.package });
+      });
+      card.appendChild(meta);
+      card.appendChild(btn);
+      card.addEventListener("click", () => runSmartAction("launch_app", { package: app.package }));
+      container.appendChild(card);
+    }
+  }
+
+  // ---- Dedicated Live Location Page ----
+  function syncLocationControls(caps = {}) {
+    if (caps.location_tracking !== undefined) state.locTrackingActive = Boolean(caps.location_tracking);
+    if (caps.location_interval_sec !== undefined) state.locIntervalSec = Number(caps.location_interval_sec) || 10;
+
+    const pill = $("loc-tracking-pill");
+    const toggleBtn = $("btn-toggle-tracking");
+    if (pill) {
+      if (state.locTrackingActive) {
+        pill.textContent = `Tracking Active (${state.locIntervalSec}s)`;
+        pill.className = "pill pill-online";
+      } else {
+        pill.textContent = "Tracking Stopped";
+        pill.className = "pill pill-muted";
+      }
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = state.locTrackingActive ? "Stop Tracking" : "Start Tracking";
+      toggleBtn.className = "btn btn-sm " + (state.locTrackingActive ? "btn-danger" : "btn-primary");
+    }
+
+    const presets = [1, 5, 10];
+    const isPreset = presets.includes(state.locIntervalSec);
+    document.querySelectorAll("[data-loc-sec]").forEach((b) => {
+      const val = b.dataset.locSec;
+      b.classList.toggle("active", val === "custom" ? !isPreset : Number(val) === state.locIntervalSec);
+    });
+    if (!isPreset) {
+      $("loc-custom-sec").value = String(state.locIntervalSec);
+    }
+  }
+
+  function applyLocationInterval(sec) {
+    const clean = Math.max(1, Math.min(3600, Math.round(Number(sec) || 10)));
+    state.locIntervalSec = clean;
+    syncLocationControls();
+    sendCommand("set_location_interval", { interval_sec: clean });
+    showToast(`Live GPS interval set to ${clean}s`);
+  }
+
+  document.querySelectorAll("[data-loc-sec]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const raw = btn.dataset.locSec;
+      if (raw === "custom") {
+        document.querySelectorAll("[data-loc-sec]").forEach((b) => b.classList.toggle("active", b === btn));
+        $("loc-custom-form").classList.remove("hidden");
+        $("loc-custom-sec").focus();
+      } else {
+        $("loc-custom-form").classList.add("hidden");
+        applyLocationInterval(Number(raw));
+      }
+    });
+  });
+
+  $("loc-custom-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    applyLocationInterval($("loc-custom-sec").value);
+  });
+
+  $("btn-toggle-tracking").addEventListener("click", () => {
+    if (state.locTrackingActive) {
+      state.locTrackingActive = false;
+      syncLocationControls();
+      sendCommand("stop_location");
+      showToast("Stopped live location tracking");
+    } else {
+      state.locTrackingActive = true;
+      syncLocationControls();
+      sendCommand("start_location", { interval_sec: state.locIntervalSec });
+      showToast(`Started live location tracking (${state.locIntervalSec}s)`);
+    }
+  });
+
+  function updateGpsBanner(caps) {
+    const banner = $("gps-off-banner");
+    if (!banner) return;
+    banner.classList.toggle("hidden", caps.gps_enabled !== false);
+    const sub = $("loc-status-sub");
+    if (sub) {
+      sub.textContent = caps.gps_enabled === false
+        ? "GPS switch is OFF on phone"
+        : "Real-time coordinates from device";
+    }
+  }
+
+  document.querySelectorAll("[data-map-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.mapMode = btn.dataset.mapMode;
+      document.querySelectorAll("[data-map-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderLocationPanel();
+    });
+  });
+
+  function buildEmbedMapUrl(lat, lon, mode) {
+    if (mode === "satellite") {
+      return `https://maps.google.com/maps?q=${lat},${lon}&t=k&z=18&output=embed`;
+    }
+    if (mode === "terrain3d") {
+      return `https://maps.google.com/maps?q=${lat},${lon}&t=p&z=16&output=embed`;
+    }
+    const d = 0.008;
+    const bbox = `${lon - d},${lat - d},${lon + d},${lat + d}`;
+    return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lon}`;
+  }
+
+  function renderLocationPanel() {
+    const dev = state.devices.find((d) => d.id === state.selectedId);
+    const latest = (state.locationsCache && state.locationsCache[0]) || (dev && dev.last_location);
+    const mapsLink = $("btn-open-maps");
+    const osm = $("osm-embed");
+
+    if (latest) {
+      $("loc-lat").textContent = Number(latest.lat).toFixed(6);
+      $("loc-lon").textContent = Number(latest.lon).toFixed(6);
+      $("loc-acc").textContent = `${Math.round(latest.accuracy || 0)} m`;
+      $("loc-speed").textContent = `${((latest.speed || 0) * 3.6).toFixed(1)} km/h`;
+      $("loc-provider").textContent = latest.provider || "gps";
+      $("loc-time").textContent = formatTime(latest.recorded_at);
+
+      mapsLink.href = state.mapMode === "satellite"
+        ? `https://www.google.com/maps/@${latest.lat},${latest.lon},18z/data=!3m1!1e3`
+        : `https://www.openstreetmap.org/?mlat=${latest.lat}&mlon=${latest.lon}#map=16/${latest.lat}/${latest.lon}`;
+      mapsLink.classList.remove("hidden");
+
+      const src = buildEmbedMapUrl(latest.lat, latest.lon, state.mapMode);
+      if (osm.dataset.src !== src) {
+        osm.dataset.src = src;
+        osm.src = src;
+      }
+      osm.classList.remove("hidden");
+    } else {
+      ["loc-lat", "loc-lon", "loc-acc", "loc-speed", "loc-provider", "loc-time"].forEach((id) => ($(id).textContent = "--"));
+      mapsLink.classList.add("hidden");
+      osm.classList.add("hidden");
+    }
+
+    drawTrailCanvas(state.locationsCache || []);
+    const list = $("location-history-list");
+    list.replaceChildren();
+    if (!(state.locationsCache || []).length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = "No location history recorded yet.";
+      list.appendChild(p);
+      return;
+    }
+    for (const pt of state.locationsCache) {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const left = document.createElement("div");
+      left.className = "tabular";
+      left.textContent = `${Number(pt.lat).toFixed(5)}, ${Number(pt.lon).toFixed(5)} (±${Math.round(pt.accuracy || 0)}m)`;
+      const right = document.createElement("span");
+      right.className = "muted small tabular";
+      right.textContent = formatTime(pt.recorded_at);
+      row.appendChild(left);
+      row.appendChild(right);
+      list.appendChild(row);
+    }
+  }
+
+  function drawTrailCanvas(points) {
+    const canvas = $("trail-canvas");
+    const ctx = canvas.getContext("2d");
+    const w = canvas.width;
+    const h = canvas.height;
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = dark ? "#0d1422" : "#e8eef5";
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.06)" : "#ffffff";
+    ctx.lineWidth = 6;
+    for (let x = 80; x < w; x += 140) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 70; y < h; y += 110) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+
+    if (!points.length) {
+      ctx.fillStyle = dark ? "#8b98b4" : "#64748b";
+      ctx.font = "600 16px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Waiting for live GPS telemetry...", w / 2, h / 2);
+      ctx.textAlign = "start";
+      return;
+    }
+
+    const lats = points.map((p) => p.lat);
+    const lons = points.map((p) => p.lon);
+    const minLat = Math.min(...lats);
+    const maxLat = Math.max(...lats);
+    const minLon = Math.min(...lons);
+    const maxLon = Math.max(...lons);
+    const pad = 48;
+    const spanLat = Math.max(0.0005, maxLat - minLat);
+    const spanLon = Math.max(0.0005, maxLon - minLon);
+    const project = (pt) => ({
+      x: pad + ((pt.lon - minLon) / spanLon) * (w - pad * 2),
+      y: h - pad - ((pt.lat - minLat) / spanLat) * (h - pad * 2),
+    });
+
+    const ordered = points.slice().reverse().map(project);
+    ctx.strokeStyle = "#007aff";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ordered.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
+    ctx.stroke();
+
+    const latest = project(points[0]);
+    ctx.fillStyle = "rgba(0, 122, 255, 0.18)";
+    ctx.beginPath(); ctx.arc(latest.x, latest.y, 26, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = "#007aff";
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.arc(latest.x, latest.y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+
+  $("btn-loc-now").addEventListener("click", () => sendCommand("get_location"));
+  $("btn-refresh-loc-history").addEventListener("click", () => { if (state.selectedId) selectDevice(state.selectedId); });
+
+  // ---- Photos, Videos & Lightbox Preview Manager ----
+  $("btn-photo-back").addEventListener("click", () => sendCommand("capture_photo", { camera: "back" }));
+  $("btn-photo-front").addEventListener("click", () => sendCommand("capture_photo", { camera: "front" }));
+  $("btn-record-video").addEventListener("click", () => {
+    sendCommand("record_video", {
+      camera: $("video-camera-select").value,
+      duration_sec: Number($("video-duration-select").value || 10),
+    });
+  });
+  $("btn-stop-video").addEventListener("click", () => sendCommand("stop_video"));
+  $("btn-load-media").addEventListener("click", () => sendCommand("list_media", { kind: $("media-kind-select").value, limit: 120 }));
+  $("media-kind-select").addEventListener("change", () => sendCommand("list_media", { kind: $("media-kind-select").value, limit: 120 }));
+  $("media-search").addEventListener("input", renderMediaGrid);
+
+  function openLightboxAt(idx) {
+    if (!state.mediaFiltered.length) return;
+    state.lightboxIndex = (idx + state.mediaFiltered.length) % state.mediaFiltered.length;
+    const item = state.mediaFiltered[state.lightboxIndex];
+    const dlg = $("media-lightbox-dialog");
+    const img = $("lightbox-img");
+    const vid = $("lightbox-video");
+    const loading = $("lightbox-loading");
+
+    $("lightbox-title").textContent = item.name || "Media";
+    $("lightbox-meta").textContent = `${item.kind || "media"} • ${formatSize(item.size)}`;
+    $("lightbox-download").href = "#";
+
+    vid.pause();
+    vid.removeAttribute("src");
+    vid.classList.add("hidden");
+    img.classList.add("hidden");
+
+    if (item.thumb && item.kind !== "video") {
+      img.src = `data:image/jpeg;base64,${item.thumb}`;
+      img.classList.remove("hidden");
+      loading.classList.add("hidden");
+    } else {
+      loading.classList.remove("hidden");
+    }
+
+    state.lightboxWaitingKey = item.name || "";
+    sendCommand("upload_media", { uri: item.uri, name: item.name, mime: item.mime });
+    if (!dlg.open) dlg.showModal();
+  }
+
+  $("lightbox-prev").addEventListener("click", () => openLightboxAt(state.lightboxIndex - 1));
+  $("lightbox-next").addEventListener("click", () => openLightboxAt(state.lightboxIndex + 1));
+  $("lightbox-delete").addEventListener("click", () => {
+    const item = state.mediaFiltered[state.lightboxIndex];
+    if (!item || !confirm(`Delete ${item.name} from phone?`)) return;
+    sendCommand("delete_media", { uri: item.uri, path: item.path || "" });
+    $("media-lightbox-dialog").close();
+  });
+  document.addEventListener("keydown", (e) => {
+    if ($("media-lightbox-dialog").open) {
+      if (e.key === "ArrowLeft") openLightboxAt(state.lightboxIndex - 1);
+      if (e.key === "ArrowRight") openLightboxAt(state.lightboxIndex + 1);
+    }
+  });
+
+  function handleFileReady(msg) {
+    const authUrl = `${msg.url}?token=${encodeURIComponent(state.token)}`;
+    const dlUrl = `${msg.url}?token=${encodeURIComponent(state.token)}&download=1`;
+
+    if (msg.kind === "file_download") {
+      const a = document.createElement("a");
+      a.href = dlUrl;
+      a.download = msg.filename || "download";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(`Downloaded ${msg.filename}`);
+      return;
+    }
+
+    // Update Lightbox if open
+    if ($("media-lightbox-dialog").open) {
+      const img = $("lightbox-img");
+      const vid = $("lightbox-video");
+      $("lightbox-loading").classList.add("hidden");
+      $("lightbox-title").textContent = `${msg.filename} (${formatSize(msg.size)})`;
+      $("lightbox-download").href = dlUrl;
+      if ((msg.mime || "").startsWith("video/")) {
+        img.classList.add("hidden");
+        vid.src = authUrl;
+        vid.classList.remove("hidden");
+      } else {
+        vid.classList.add("hidden");
+        vid.removeAttribute("src");
+        img.src = authUrl;
+        img.classList.remove("hidden");
+      }
+      showToast(`Loaded full quality: ${msg.filename}`);
+      return;
+    }
+
+    // Otherwise show inside Camera Preview box
+    const box = $("camera-preview-box");
+    const img = $("camera-preview-img");
+    const vid = $("camera-preview-video");
+    $("camera-preview-title").textContent = `${msg.filename} (${formatSize(msg.size)})`;
+    $("camera-preview-download").href = dlUrl;
+    if ((msg.mime || "").startsWith("video/")) {
+      img.classList.add("hidden");
+      vid.src = authUrl;
+      vid.classList.remove("hidden");
+    } else {
+      vid.classList.add("hidden");
+      vid.removeAttribute("src");
+      img.src = authUrl;
+      img.classList.remove("hidden");
+    }
+    box.classList.remove("hidden");
+    switchTab("screen");
+    showToast(`Captured ${msg.filename}`);
+  }
+
+  $("media-sort-select").addEventListener("change", renderMediaGrid);
+  $("media-grid-size").addEventListener("change", (e) => {
+    const g = $("media-grid");
+    g.classList.remove("size-compact", "size-large");
+    if (e.target.value === "compact") g.classList.add("size-compact");
+    if (e.target.value === "large") g.classList.add("size-large");
+  });
+
+  function formatDurationMs(ms) {
+    const sec = Math.round(Number(ms || 0) / 1000);
+    if (!sec) return "";
+    const m = Math.floor(sec / 60);
+    const s = String(sec % 60).padStart(2, "0");
+    return `${m}:${s}`;
+  }
+
+  function renderMediaGrid() {
+    const q = $("media-search").value.trim().toLowerCase();
+    const sortBy = $("media-sort-select").value || "newest";
+    const container = $("media-grid");
+    container.replaceChildren();
+    let list = state.mediaCache.filter((m) => !q || `${m.name} ${m.kind}`.toLowerCase().includes(q));
+    if (sortBy === "largest") list = list.slice().sort((a, b) => (b.size || 0) - (a.size || 0));
+    else if (sortBy === "name") list = list.slice().sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+    else list = list.slice().sort((a, b) => (b.modified || 0) - (a.modified || 0));
+    state.mediaFiltered = list;
+
+    if (!state.mediaFiltered.length) {
+      const div = document.createElement("div");
+      div.className = "media-empty muted";
+      div.textContent = state.mediaCache.length ? "No matching photos or videos." : "No media loaded yet. Click Load Gallery.";
+      container.appendChild(div);
+      return;
+    }
+
+    state.mediaFiltered.forEach((item, idx) => {
+      const card = document.createElement("div");
+      card.className = "media-card";
+
+      const thumbWrap = document.createElement("div");
+      thumbWrap.className = "media-thumb-wrap";
+      if (item.thumb) {
+        const img = document.createElement("img");
+        img.className = "media-thumb";
+        img.loading = "lazy";
+        img.src = `data:image/jpeg;base64,${item.thumb}`;
+        img.alt = item.name || "Media";
+        thumbWrap.appendChild(img);
+      } else {
+        thumbWrap.appendChild(svgEl(item.kind === "video"
+          ? '<polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>'
+          : '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>', "icon-sm"));
+      }
+      const badge = document.createElement("span");
+      badge.className = "media-kind-badge";
+      const dur = item.kind === "video" ? formatDurationMs(item.duration_ms) : "";
+      const resTxt = (item.width && item.height) ? `${item.width}×${item.height}` : "";
+      badge.textContent = item.kind === "video" ? `▶ ${dur || "VIDEO"}` : item.kind === "audio" ? "♪ AUDIO" : (resTxt || "PHOTO");
+      thumbWrap.appendChild(badge);
+      thumbWrap.addEventListener("click", () => openLightboxAt(idx));
+
+      const info = document.createElement("div");
+      info.className = "media-info";
+      const name = document.createElement("div");
+      name.className = "media-name";
+      name.textContent = item.name || "Untitled";
+      const sub = document.createElement("div");
+      sub.className = "muted small tabular";
+      sub.textContent = [resTxt, formatSize(item.size)].filter(Boolean).join(" • ");
+      const actions = document.createElement("div");
+      actions.className = "btn-group";
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "btn btn-primary btn-sm";
+      prevBtn.textContent = "Preview";
+      prevBtn.addEventListener("click", () => openLightboxAt(idx));
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-danger btn-sm";
+      delBtn.textContent = "Delete";
+      delBtn.addEventListener("click", () => {
+        if (!confirm(`Delete ${item.name} from phone?`)) return;
+        sendCommand("delete_media", { uri: item.uri, path: item.path || "" });
+      });
+      actions.appendChild(prevBtn);
+      actions.appendChild(delBtn);
+
+      info.appendChild(name);
+      info.appendChild(sub);
+      info.appendChild(actions);
+      card.appendChild(thumbWrap);
+      card.appendChild(info);
+      container.appendChild(card);
+    });
+  }
+
+  // ---- File Browser ----
+  function loadFilesAt(pathStr) {
+    const p = (pathStr || $("file-current-path").value || "/storage/emulated/0").trim();
+    $("file-current-path").value = p;
+    sendCommand("list_files", { path: p });
+  }
+  $("btn-file-go").addEventListener("click", () => loadFilesAt());
+  $("btn-file-up").addEventListener("click", () => {
+    const cur = $("file-current-path").value.trim().replace(/\/+$/, "");
+    const idx = cur.lastIndexOf("/");
+    loadFilesAt(idx > 0 ? cur.slice(0, idx) : "/");
+  });
+  document.querySelectorAll("[data-quick-path]").forEach((btn) => btn.addEventListener("click", () => loadFilesAt(btn.dataset.quickPath)));
+  $("btn-file-mkdir").addEventListener("click", () => {
+    const name = prompt("New folder name:");
+    if (!name || !name.trim()) return;
+    const base = $("file-current-path").value.trim().replace(/\/+$/, "");
+    sendCommand("mkdir", { path: `${base}/${name.trim()}` });
+    setTimeout(() => loadFilesAt(base), 700);
+  });
+  $("share-file-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.selectedId) return showToast("Select a device first");
+    const file = $("share-file-input").files && $("share-file-input").files[0];
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("target_dir", $("file-current-path").value.trim() || "/storage/emulated/0/Download");
+    const res = await fetch(`/api/devices/${encodeURIComponent(state.selectedId)}/upload-to-device`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${state.token}` },
+      body: fd,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return showToast(data.detail || "Upload failed");
+    $("share-file-input").value = "";
+    showToast(`Sent ${file.name} to phone`);
+    setTimeout(() => loadFilesAt(), 1200);
+  });
+  $("btn-save-file-edit").addEventListener("click", () => {
+    if (!state.editingFilePath) return;
+    sendCommand("write_text_file", { path: state.editingFilePath, content: $("editor-file-content").value });
+    $("file-editor-dialog").close();
+  });
+
+  function renderFilesList() {
+    const container = $("files-list");
+    container.replaceChildren();
+    if (!state.filesCache.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = "Folder is empty or All Files Access permission is needed.";
+      container.appendChild(p);
+      return;
+    }
+    for (const f of state.filesCache) {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const left = document.createElement("div");
+      left.className = "list-row-lead";
+      const glyph = document.createElement("span");
+      glyph.className = "file-glyph" + (f.is_dir ? "" : " is-file");
+      glyph.appendChild(svgEl(f.is_dir
+        ? '<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>'
+        : '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/>'));
+      const meta = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = f.name;
+      const sub = document.createElement("div");
+      sub.className = "muted small tabular";
+      sub.textContent = f.is_dir ? "Folder" : formatSize(f.size);
+      meta.appendChild(title);
+      meta.appendChild(sub);
+      left.appendChild(glyph);
+      left.appendChild(meta);
+
+      const btns = document.createElement("div");
+      btns.className = "btn-group";
+      if (f.is_dir) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn-secondary btn-sm"; b.textContent = "Open";
+        b.addEventListener("click", () => loadFilesAt(f.path));
+        btns.appendChild(b);
+      } else {
+        const dl = document.createElement("button");
+        dl.type = "button"; dl.className = "btn btn-primary btn-sm"; dl.textContent = "Download";
+        dl.addEventListener("click", () => sendCommand("upload_file_to_pc", { path: f.path, kind: "file_download" }));
+        const ed = document.createElement("button");
+        ed.type = "button"; ed.className = "btn btn-ghost btn-sm"; ed.textContent = "Edit";
+        ed.addEventListener("click", () => sendCommand("read_text_file", { path: f.path }));
+        btns.appendChild(dl);
+        btns.appendChild(ed);
+      }
+      const ren = document.createElement("button");
+      ren.type = "button"; ren.className = "btn btn-ghost btn-sm"; ren.textContent = "Rename";
+      ren.addEventListener("click", () => {
+        const next = prompt("New name:", f.name);
+        if (!next || !next.trim()) return;
+        sendCommand("rename_file", { path: f.path, new_name: next.trim() });
+        setTimeout(() => loadFilesAt(), 700);
+      });
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "btn btn-danger btn-sm"; del.textContent = "Delete";
+      del.addEventListener("click", () => {
+        if (!confirm(`Delete ${f.name}?`)) return;
+        sendCommand("delete_file", { path: f.path });
+        setTimeout(() => loadFilesAt(), 700);
+      });
+      btns.appendChild(ren);
+      btns.appendChild(del);
+      row.appendChild(left);
+      row.appendChild(btns);
+      container.appendChild(row);
+    }
+  }
+
+  // ---- SMS, Notifications & UI Tree ----
+  // Message Sub-Views (SMS Table | WhatsApp & Social | Notifications & UI)
+  document.querySelectorAll("[data-msg-view]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const view = btn.dataset.msgView;
+      document.querySelectorAll("[data-msg-view]").forEach((b) => b.classList.toggle("active", b === btn));
+      ["sms", "social", "alerts"].forEach((v) => $(`msgview-${v}`).classList.toggle("active", v === view));
+      if (view === "social" && state.selectedId) sendCommand("get_social_messages");
+    });
+  });
+
+  $("btn-load-sms").addEventListener("click", () => sendCommand("list_messages", { limit: 100 }));
+  $("sms-filter").addEventListener("input", renderSmsList);
+  $("sms-select-all").addEventListener("change", (e) => {
+    const boxes = $("sms-list").querySelectorAll("input[type='checkbox']");
+    boxes.forEach((cb) => {
+      cb.checked = e.target.checked;
+      if (e.target.checked) state.smsSelectedIds.add(cb.dataset.id);
+      else state.smsSelectedIds.delete(cb.dataset.id);
+    });
+  });
+
+  async function runSmsAction(action, ids = []) {
+    if (!state.selectedId) return showToast("Select a device first");
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/sms/action`, {
+        method: "POST",
+        body: JSON.stringify({ action, ids }),
+      });
+      showToast(res.detail || `Action ${action} sent`);
+      state.smsSelectedIds.clear();
+      $("sms-select-all").checked = false;
+      setTimeout(() => sendCommand("list_messages", { limit: 100 }), 700);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+  $("btn-sms-mark-read").addEventListener("click", () => {
+    const ids = Array.from(state.smsSelectedIds);
+    if (!ids.length) return showToast("Select at least one message");
+    runSmsAction("mark_read", ids);
+  });
+  $("btn-sms-mark-all-read").addEventListener("click", () => runSmsAction("mark_all_read"));
+  $("btn-sms-delete-sel").addEventListener("click", () => {
+    const ids = Array.from(state.smsSelectedIds);
+    if (!ids.length) return showToast("Select at least one message");
+    if (!confirm(`Delete ${ids.length} selected SMS message(s)?`)) return;
+    runSmsAction("delete", ids);
+  });
+  $("btn-sms-delete-all").addEventListener("click", () => {
+    if (!confirm("Delete ALL SMS messages from phone?")) return;
+    runSmsAction("delete_all");
+  });
+
+  // Social / WhatsApp Messages
+  $("btn-load-social").addEventListener("click", () => sendCommand("get_social_messages"));
+  $("btn-clear-social").addEventListener("click", () => {
+    state.socialCache = [];
+    renderSocialMessages();
+    sendCommand("clear_social_messages");
+  });
+  $("social-search").addEventListener("input", renderSocialMessages);
+  document.querySelectorAll("[data-social-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.socialFilter = btn.dataset.socialFilter;
+      document.querySelectorAll("[data-social-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderSocialMessages();
+    });
+  });
+
+  function renderSocialMessages() {
+    const q = $("social-search").value.trim().toLowerCase();
+    const container = $("social-list");
+    container.replaceChildren();
+    $("social-count-pill").textContent = `${state.socialCache.length} synced`;
+
+    const filtered = state.socialCache.filter((m) => {
+      const appL = `${m.app || ""} ${m.package || ""}`.toLowerCase();
+      if (state.socialFilter === "whatsapp" && !appL.includes("whatsapp")) return false;
+      if (state.socialFilter === "telegram" && !appL.includes("telegram")) return false;
+      if (state.socialFilter === "instagram" && !appL.includes("instagram")) return false;
+      if (state.socialFilter === "other" && (appL.includes("whatsapp") || appL.includes("telegram") || appL.includes("instagram"))) return false;
+      return !q || `${m.app} ${m.sender} ${m.group} ${m.text}`.toLowerCase().includes(q);
+    });
+
+    if (!filtered.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = state.socialCache.length ? "No social messages match this filter." : "No WhatsApp or social messages captured yet. Ensure Notification Access is enabled.";
+      container.appendChild(p);
+      return;
+    }
+
+    for (const m of filtered) {
+      const row = document.createElement("div");
+      row.className = "social-row";
+      const head = document.createElement("div");
+      head.className = "social-head";
+      const left = document.createElement("div");
+      left.className = "btn-group";
+      const appPill = document.createElement("span");
+      const aLow = (m.app || "").toLowerCase();
+      appPill.className = "pill " + (aLow.includes("whatsapp") ? "social-badge-wa" : aLow.includes("telegram") ? "social-badge-tg" : aLow.includes("instagram") ? "social-badge-ig" : "pill-muted");
+      appPill.textContent = m.app || "Social";
+      const sender = document.createElement("strong");
+      sender.textContent = m.sender || m.group || "Unknown";
+      left.appendChild(appPill);
+      left.appendChild(sender);
+      const time = document.createElement("span");
+      time.className = "muted small tabular";
+      time.textContent = formatTime(m.post_time);
+      head.appendChild(left);
+      head.appendChild(time);
+
+      const body = document.createElement("div");
+      body.className = "small";
+      body.textContent = m.text || "";
+      row.appendChild(head);
+      row.appendChild(body);
+      container.appendChild(row);
+    }
+  }
+  $("send-sms-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const to = $("sms-to").value.trim();
+    const message = $("sms-body").value.trim();
+    if (!to || !message) return;
+    sendCommand("send_sms", { to, message });
+    $("sms-body").value = "";
+  });
+
+  document.querySelectorAll("[data-sms-read-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.smsReadFilter = btn.dataset.smsReadFilter;
+      document.querySelectorAll("[data-sms-read-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderSmsList();
+    });
+  });
+
+  function renderSmsList() {
+    const q = $("sms-filter").value.trim().toLowerCase();
+    const tbody = $("sms-list");
+    tbody.replaceChildren();
+
+    const unreadCount = state.smsCache.filter((m) => m.kind !== "sent" && (m.read === false || m.seen === false)).length;
+    $("sms-unread-badge").textContent = `${unreadCount} unread`;
+    $("sms-unread-badge").className = "pill " + (unreadCount > 0 ? "pill-connecting" : "pill-online");
+
+    const filtered = state.smsCache.filter((m) => {
+      const isUnread = m.kind !== "sent" && (m.read === false || m.seen === false);
+      if (state.smsReadFilter === "unread" && !isUnread) return false;
+      if (state.smsReadFilter === "read" && isUnread) return false;
+      return !q || `${m.address} ${m.contact} ${m.body}`.toLowerCase().includes(q);
+    });
+
+    if (!filtered.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 7;
+      td.className = "muted table-empty";
+      td.textContent = state.smsCache.length ? "No messages match this filter." : "No messages loaded yet. Click Load SMS.";
+      tr.appendChild(td);
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const m of filtered) {
+      const isUnread = m.kind !== "sent" && (m.read === false || m.seen === false);
+      const tr = document.createElement("tr");
+      if (isUnread) tr.className = "is-unread";
+
+      const tdCheck = document.createElement("td");
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.dataset.id = String(m.id || "");
+      cb.checked = state.smsSelectedIds.has(cb.dataset.id);
+      cb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (cb.checked) state.smsSelectedIds.add(cb.dataset.id);
+        else state.smsSelectedIds.delete(cb.dataset.id);
+      });
+      tdCheck.appendChild(cb);
+
+      const tdStatus = document.createElement("td");
+      const pill = document.createElement("span");
+      if (m.kind === "sent") {
+        pill.className = "pill pill-muted";
+        pill.textContent = "Sent";
+      } else if (isUnread) {
+        pill.className = "pill pill-connecting";
+        pill.textContent = "Unread";
+      } else {
+        pill.className = "pill pill-online";
+        pill.textContent = "Seen";
+      }
+      tdStatus.appendChild(pill);
+
+      const tdSender = document.createElement("td");
+      const senderStrong = document.createElement("strong");
+      senderStrong.textContent = m.contact || m.address || "Unknown";
+      tdSender.appendChild(senderStrong);
+      if (m.contact && m.address) {
+        const numDiv = document.createElement("div");
+        numDiv.className = "muted small tabular";
+        numDiv.textContent = m.address;
+        tdSender.appendChild(numDiv);
+      }
+
+      const tdBody = document.createElement("td");
+      tdBody.className = "sms-body-cell";
+      tdBody.textContent = m.body || "";
+
+      const tdType = document.createElement("td");
+      tdType.className = "muted small";
+      tdType.textContent = m.kind === "sent" ? "Outgoing" : "Inbox";
+
+      const tdTime = document.createElement("td");
+      tdTime.className = "muted small tabular";
+      tdTime.textContent = formatTime(m.date);
+
+      const tdAct = document.createElement("td");
+      const replyBtn = document.createElement("button");
+      replyBtn.type = "button";
+      replyBtn.className = "btn btn-secondary btn-sm";
+      replyBtn.textContent = "Reply";
+      replyBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        $("sms-to").value = m.address || "";
+        $("sms-body").focus();
+      });
+      tdAct.appendChild(replyBtn);
+
+      tr.appendChild(tdCheck);
+      tr.appendChild(tdStatus);
+      tr.appendChild(tdSender);
+      tr.appendChild(tdBody);
+      tr.appendChild(tdType);
+      tr.appendChild(tdTime);
+      tr.appendChild(tdAct);
+      tr.addEventListener("click", () => { $("sms-to").value = m.address || ""; });
+      tbody.appendChild(tr);
+    }
+  }
+
+  function renderUiTree(nodes) {
+    const container = $("ui-tree-list"); container.replaceChildren();
+    if (!nodes.length) {
+      const p = document.createElement("p"); p.className = "muted small"; p.textContent = "No UI nodes captured yet.";
+      container.appendChild(p); return;
+    }
+    for (const n of nodes.slice(0, 120)) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const left = document.createElement("div");
+      const t = document.createElement("strong"); t.textContent = n.text || n.desc || n.view_id || n.cls || "Node";
+      const s = document.createElement("div"); s.className = "muted small";
+      s.textContent = `${n.cls || ""} • (${Math.round((n.nx || 0) * 100)}%, ${Math.round((n.ny || 0) * 100)}%)`;
+      left.appendChild(t); left.appendChild(s);
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-secondary btn-sm"; btn.textContent = "Tap";
+      btn.addEventListener("click", () => sendCommand("tap", { x: n.nx, y: n.ny }));
+      row.appendChild(left); row.appendChild(btn); container.appendChild(row);
+    }
+  }
+
+  function renderNotifications(items) {
+    const container = $("notifications-list"); container.replaceChildren();
+    if (!items.length) {
+      const p = document.createElement("p"); p.className = "muted small"; p.textContent = "No active notifications.";
+      container.appendChild(p); return;
+    }
+    for (const n of items) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const left = document.createElement("div");
+      const t = document.createElement("strong"); t.textContent = `${n.app || n.package}: ${n.title || "(no title)"}`;
+      const b = document.createElement("div"); b.className = "muted small"; b.textContent = n.text || "";
+      left.appendChild(t); left.appendChild(b); row.appendChild(left); container.appendChild(row);
+    }
+  }
+
+  $("btn-get-notifs").addEventListener("click", () => sendCommand("get_notifications"));
+  $("btn-clear-notifs").addEventListener("click", () => sendCommand("clear_notifications"));
+
+  // ---- MDM & Logs ----
+  $("mdm-hide-app-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const pkg = $("mdm-pkg-input").value.trim();
+    if (pkg) sendCommand("mdm_hide_app", { package: pkg, hidden: true });
+  });
+  $("btn-mdm-unhide").addEventListener("click", () => {
+    const pkg = $("mdm-pkg-input").value.trim();
+    if (pkg) sendCommand("mdm_hide_app", { package: pkg, hidden: false });
+  });
+
+  function renderAuditLogs(logs) {
+    const container = $("audit-logs-list"); container.replaceChildren();
+    for (const log of logs) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const l = document.createElement("div"); l.textContent = `${log.action} (${log.status})`;
+      const r = document.createElement("span"); r.className = "muted small tabular"; r.textContent = formatTime(log.created_at);
+      row.appendChild(l); row.appendChild(r); container.appendChild(row);
+    }
+  }
+  $("btn-refresh-logs").addEventListener("click", async () => {
+    if (!state.selectedId) return;
+    const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/logs?limit=40`);
+    renderAuditLogs(res.logs || []);
+  });
+
+  // ---- Rename & Unpair ----
+  $("btn-rename-device").addEventListener("click", async () => {
+    if (!state.selectedId) return;
+    const dev = state.devices.find((d) => d.id === state.selectedId);
+    const next = prompt("New device name:", dev ? dev.name : "");
+    if (!next || !next.trim()) return;
+    await api(`/api/devices/${encodeURIComponent(state.selectedId)}`, { method: "PATCH", body: JSON.stringify({ name: next.trim() }) });
+    await refreshDevices();
+  });
+  $("btn-unpair-device").addEventListener("click", async () => {
+    if (!state.selectedId || !confirm("Unpair this device and revoke its access token?")) return;
+    await api(`/api/devices/${encodeURIComponent(state.selectedId)}`, { method: "DELETE" });
+    state.selectedId = "";
+    await refreshDevices();
+  });
+
+  // ---- Dedicated Settings, Creator Info, Changelog & Logs Page ----
+  async function loadSettingsPage() {
+    try {
+      const [settings, info] = await Promise.all([api("/api/settings"), api("/api/app/info")]);
+      $("setting-public-url").value = settings.public_url || "";
+      $("setting-tunnel-token").value = settings.cloudflare_tunnel_token || "";
+      $("setting-auto-tunnel").checked = settings.auto_tunnel !== false;
+      $("setting-loc-interval").value = settings.location_interval_sec || 10;
+      $("settings-effective-url").textContent = settings.effective_url || "--";
+      const t = settings.tunnel || {};
+      $("settings-tunnel-state").textContent = t.public_url ? `Active (${t.mode})` : t.running ? "Connecting..." : (t.error || "Stopped");
+      const ul = $("settings-local-urls"); ul.replaceChildren();
+      for (const u of settings.local_urls || []) {
+        const li = document.createElement("li"); li.textContent = u; ul.appendChild(li);
+      }
+
+      $("about-version-badge").textContent = `Version ${info.version}`;
+      $("about-adb-badge").textContent = info.adb_available ? "ADB Ready" : "ADB Not Found";
+      $("about-adb-badge").className = "pill " + (info.adb_available ? "pill-online" : "pill-muted");
+
+      const cl = $("changelog-list"); cl.replaceChildren();
+      (info.changelog || []).forEach((rel, idx) => {
+        const item = document.createElement("div");
+        item.className = "changelog-item expand-card" + (idx === 0 ? " is-open" : "");
+        const head = document.createElement("div");
+        head.className = "expand-head";
+        const title = document.createElement("strong");
+        title.textContent = `v${rel.version} — ${rel.title}`;
+        const right = document.createElement("div");
+        right.className = "btn-group";
+        const dt = document.createElement("span");
+        dt.className = "muted small tabular";
+        dt.textContent = rel.date;
+        const chev = document.createElement("span");
+        chev.className = "expand-chev";
+        chev.textContent = "▾";
+        right.appendChild(dt);
+        right.appendChild(chev);
+        head.appendChild(title);
+        head.appendChild(right);
+
+        const body = document.createElement("div");
+        body.className = "expand-body";
+        const inner = document.createElement("div");
+        inner.className = "expand-inner";
+        const list = document.createElement("ul");
+        for (const entry of rel.items || []) {
+          const li = document.createElement("li"); li.textContent = entry; list.appendChild(li);
+        }
+        inner.appendChild(list);
+        body.appendChild(inner);
+        item.appendChild(head);
+        item.appendChild(body);
+        item.addEventListener("click", () => item.classList.toggle("is-open"));
+        cl.appendChild(item);
+      });
+
+      $("server-log-viewer").textContent = (info.logs || []).join("\n") || "No logs recorded yet.";
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  $("btn-restart-tunnel").addEventListener("click", async () => {
+    await api("/api/tunnel/restart", { method: "POST" });
+    showToast("Restarting public tunnel...");
+    setTimeout(() => { refreshTunnelStatus(); loadSettingsPage(); }, 2500);
+  });
+  $("settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api("/api/settings", {
+      method: "PUT",
+      body: JSON.stringify({
+        public_url: $("setting-public-url").value.trim(),
+        cloudflare_tunnel_token: $("setting-tunnel-token").value.trim(),
+        auto_tunnel: $("setting-auto-tunnel").checked,
+        location_interval_sec: Number($("setting-loc-interval").value || 10),
+      }),
+    });
+    showToast("Settings saved & applied");
+    setTimeout(() => { refreshTunnelStatus(); loadSettingsPage(); }, 1800);
+  });
+  $("btn-refresh-app-info").addEventListener("click", loadSettingsPage);
+  $("btn-refresh-server-log").addEventListener("click", loadSettingsPage);
+  $("btn-copy-server-log").addEventListener("click", async () => {
+    await navigator.clipboard.writeText($("server-log-viewer").textContent || "");
+    showToast("System log copied");
+  });
+
+  // ---- Theme & 120fps Motion Preferences ----
+  function syncThemeButton() {
+    const t = document.documentElement.getAttribute("data-theme") || "light";
+    $("btn-theme-toggle").textContent = t === "light" ? "Switch to Dark" : "Switch to Light";
+  }
+  $("btn-theme-toggle").addEventListener("click", () => {
+    const cur = document.documentElement.getAttribute("data-theme") || "light";
+    const next = cur === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-theme", next);
+    try { localStorage.setItem("argo_theme", next); } catch {}
+    syncThemeButton();
+    if (state.activeTab === "location") renderLocationPanel();
+    showToast(`Switched to ${next === "light" ? "Light Expressive" : "Dark Mode"}`);
+  });
+
+  // Dynamic Color Palettes
+  const savedPalette = localStorage.getItem("argo_palette") || "blue";
+  document.documentElement.setAttribute("data-palette", savedPalette);
+  document.querySelectorAll("[data-palette]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.palette === savedPalette);
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.palette;
+      document.documentElement.setAttribute("data-palette", p);
+      try { localStorage.setItem("argo_palette", p); } catch {}
+      document.querySelectorAll("[data-palette]").forEach((b) => b.classList.toggle("active", b === btn));
+      showToast(`Theme color: ${btn.title}`);
+    });
+  });
+
+  // Font Family Selector (Google Sans + others)
+  const fontSel = $("setting-font-select");
+  if (fontSel) {
+    const savedFont = localStorage.getItem("argo_font") || "google-sans";
+    document.documentElement.setAttribute("data-font", savedFont);
+    fontSel.value = savedFont;
+      fontSel.addEventListener("change", () => {
+      const f = fontSel.value;
+      document.documentElement.setAttribute("data-font", f);
+      try { localStorage.setItem("argo_font", f); } catch {}
+      showToast(`Font changed to ${fontSel.options[fontSel.selectedIndex].text}`);
+    });
+  }
+
+  // Font Size Selector
+  const fontSizeSel = $("setting-font-size");
+  if (fontSizeSel) {
+    const savedFs = localStorage.getItem("argo_fontsize") || "md";
+    document.documentElement.setAttribute("data-fontsize", savedFs);
+    fontSizeSel.value = savedFs;
+    fontSizeSel.addEventListener("change", () => {
+      const fs = fontSizeSel.value;
+      document.documentElement.setAttribute("data-fontsize", fs);
+      try { localStorage.setItem("argo_fontsize", fs); } catch {}
+      showToast(`Font size: ${fontSizeSel.options[fontSizeSel.selectedIndex].text}`);
+    });
+  }
+
+  function syncMotionSwitch() {
+    $("toggle-smooth-motion").checked = document.documentElement.getAttribute("data-motion") !== "reduced";
+  }
+  $("toggle-smooth-motion").addEventListener("change", (e) => {
+    if (e.target.checked) {
+      document.documentElement.removeAttribute("data-motion");
+      try { localStorage.setItem("dargo_motion", "full"); } catch {}
+      showToast("120fps smooth motion enabled");
+    } else {
+      document.documentElement.setAttribute("data-motion", "reduced");
+      try { localStorage.setItem("dargo_motion", "reduced"); } catch {}
+      showToast("Reduced motion enabled");
+    }
+  });
+
+  // ---- Pair & Broadcast Modals ----
+  let lastPairResponse = null;
+  async function generatePairing() {
+    const res = await api("/api/pairing/create", {
+      method: "POST",
+      body: JSON.stringify({ device_label: $("pair-device-label").value.trim() }),
+    });
+    lastPairResponse = res;
+    $("pair-qr-img").src = `data:image/png;base64,${res.qr_base64}`;
+    $("pair-code-text").textContent = res.code;
+    $("pair-server-url").textContent = res.server_url;
+    $("pair-result").classList.remove("hidden");
+  }
+  const openPair = () => {
+    $("pair-dialog").showModal();
+    generatePairing().catch((e) => showToast(e.message));
+  };
+  $("btn-open-pair").addEventListener("click", openPair);
+  $("btn-empty-pair").addEventListener("click", openPair);
+  $("btn-generate-pair").addEventListener("click", () => generatePairing().catch((e) => showToast(e.message)));
+  $("btn-copy-pair-url").addEventListener("click", async () => {
+    if (lastPairResponse) { await navigator.clipboard.writeText(lastPairResponse.server_url || ""); showToast("Relay URL copied"); }
+  });
+  $("btn-copy-pair-json").addEventListener("click", async () => {
+    if (lastPairResponse) { await navigator.clipboard.writeText(lastPairResponse.qr_payload || ""); showToast("Pair data copied"); }
+  });
+
+  $("btn-open-broadcast").addEventListener("click", () => $("broadcast-dialog").showModal());
+  document.querySelectorAll("[data-broadcast]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const ids = state.checkedIds.size > 0 ? Array.from(state.checkedIds) : null;
+      const res = await api("/api/devices/broadcast", {
+        method: "POST",
+        body: JSON.stringify({ device_ids: ids, command: btn.dataset.broadcast, params: {} }),
+      });
+      $("broadcast-dialog").close();
+      showToast(`Broadcast sent to ${res.targets} device(s)`);
+    });
+  });
+
+  $("btn-refresh-devices").addEventListener("click", refreshDevices);
+  $("device-search").addEventListener("input", renderDeviceList);
+
+  // Drag & Drop File Upload
+  const dropForm = $("share-file-form");
+  ["dragenter", "dragover"].forEach((ev) => dropForm.addEventListener(ev, (e) => { e.preventDefault(); dropForm.classList.add("drag-over"); }));
+  ["dragleave", "drop"].forEach((ev) => dropForm.addEventListener(ev, (e) => { e.preventDefault(); dropForm.classList.remove("drag-over"); }));
+  dropForm.addEventListener("drop", (e) => {
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) {
+      $("share-file-input").files = files;
+      showToast(`Ready to upload ${files[0].name}`);
+    }
+  });
+
+  // Backdrop click closes dialogs
+  document.querySelectorAll("dialog.modal").forEach((dlg) => {
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  });
+
+  init();
+})();
