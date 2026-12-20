@@ -1206,6 +1206,23 @@
              ============================================================ -->
         <section id="tab-wifi" class="tab-panel">
           <div class="settings-layout">
+            <!-- Connected ADB Devices — 1-Click Install Agent & Silent Permissions -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="title-row">
+                    <h2>Connected ADB Devices</h2>
+                    <span id="adb-devices-pill" class="pill pill-muted">Checking…</span>
+                  </div>
+                  <span class="muted small">One-click push &amp; install Argo Agent APK + silently accept ALL permissions without touching the phone</span>
+                </div>
+                <button type="button" id="btn-refresh-adb-devices" class="btn btn-secondary btn-sm">↻ Refresh ADB</button>
+              </div>
+              <div id="adb-devices-list" class="stack-col">
+                <p class="muted small">Connect a phone via USB or Wireless Debugging below to see it here.</p>
+              </div>
+            </div>
+
             <div class="card">
               <div class="card-header">
                 <div>
@@ -1572,6 +1589,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=26"></script>
+  <script src="/static/app.js?v=27"></script>
 </body>
 </html>

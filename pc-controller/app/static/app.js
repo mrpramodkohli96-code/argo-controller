@@ -185,7 +185,10 @@
         if (panel) panel.classList.toggle("active", t === tab);
       });
     }
-    if (isWifi) scanPersonalWifiLan();
+    if (isWifi) {
+      loadConnectedAdbDevices();
+      scanPersonalWifiLan();
+    }
 
     requestAnimationFrame(updateStageTabIndicator);
     if (tab === "location") renderLocationPanel();
@@ -3463,6 +3466,91 @@
     });
   }
 
+  // ---- Connected ADB Devices: 1-Click Install Agent & Silent Permissions ----
+  async function loadConnectedAdbDevices() {
+    const list = $("adb-devices-list");
+    const pill = $("adb-devices-pill");
+    if (!list) return;
+    try {
+      const res = await api("/api/network/adb-devices");
+      const devs = res.devices || [];
+      if (pill) {
+        pill.textContent = devs.length ? `${devs.length} ADB Ready` : "No ADB Device";
+        pill.className = "pill " + (devs.length ? "pill-online" : "pill-muted");
+      }
+      list.replaceChildren();
+      if (!devs.length) {
+        list.innerHTML = '<p class="muted small">No ADB devices connected yet. Use <strong>ADB Connect</strong> or <strong>Pair Wi-Fi</strong> below (or plug in USB).</p>';
+        return;
+      }
+      for (const d of devs) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        const left = document.createElement("div");
+        left.style.minWidth = "0";
+        const title = document.createElement("strong");
+        title.textContent = d.model || d.serial;
+        title.style.display = "block";
+        const sub = document.createElement("span");
+        sub.className = "muted small tabular";
+        const bits = [
+          d.serial,
+          d.android_version ? `Android ${d.android_version}` : "",
+          d.battery ? `${d.battery}%` : "",
+          d.ip ? d.ip : "",
+          d.agent_installed ? "Agent Installed" : "Agent Missing",
+        ].filter(Boolean);
+        sub.textContent = bits.join(" • ");
+        left.appendChild(title);
+        left.appendChild(sub);
+
+        const acts = document.createElement("div");
+        acts.className = "btn-group";
+        const deployBtn = document.createElement("button");
+        deployBtn.type = "button";
+        deployBtn.className = "btn btn-primary btn-sm";
+        deployBtn.textContent = d.agent_installed ? "Reinstall + Permissions" : "1-Click Install + Permissions";
+        deployBtn.addEventListener("click", async () => {
+          deployBtn.disabled = true;
+          deployBtn.textContent = "Deploying…";
+          showToast(`Installing Argo & pushing silent permissions to ${d.model}…`);
+          try {
+            const r = await api("/api/network/adb-deploy-agent", {
+              method: "POST",
+              body: JSON.stringify({ serial: d.serial, install_apk: true }),
+            });
+            showToast(r.detail || (r.ok ? "Deployed!" : "Failed"));
+            loadConnectedAdbDevices();
+          } catch (e) { showToast(e.message); }
+          finally { deployBtn.disabled = false; deployBtn.textContent = d.agent_installed ? "Reinstall + Permissions" : "1-Click Install + Permissions"; }
+        });
+        const permOnlyBtn = document.createElement("button");
+        permOnlyBtn.type = "button";
+        permOnlyBtn.className = "btn btn-secondary btn-sm";
+        permOnlyBtn.textContent = "Silent Permissions";
+        permOnlyBtn.addEventListener("click", async () => {
+          showToast(`Pushing silent permissions to ${d.model}…`);
+          try {
+            const r = await api("/api/network/adb-deploy-agent", {
+              method: "POST",
+              body: JSON.stringify({ serial: d.serial, install_apk: false }),
+            });
+            showToast(r.detail || "Permissions pushed");
+          } catch (e) { showToast(e.message); }
+        });
+        acts.appendChild(deployBtn);
+        acts.appendChild(permOnlyBtn);
+        row.appendChild(left);
+        row.appendChild(acts);
+        list.appendChild(row);
+      }
+    } catch (e) {
+      if (pill) { pill.textContent = "Error"; pill.className = "pill pill-offline"; }
+      showToast(e.message);
+    }
+  }
+  if ($("btn-refresh-adb-devices")) $("btn-refresh-adb-devices").addEventListener("click", loadConnectedAdbDevices);
+
   // ---- Personal Wi-Fi Devices Scanner & One-Click ADB Pair/Connect ----
   async function scanPersonalWifiLan() {
     const list = $("lan-devices-list");
@@ -3540,7 +3628,7 @@
       try {
         const r = await api("/api/network/adb-connect", { method: "POST", body: JSON.stringify({ address: addr }) });
         showToast(r.detail || (r.ok ? "Connected!" : "Connect failed"));
-        if (r.ok) { refreshWirelessInfo(); loadLiveDeviceSettings(); }
+        if (r.ok) { loadConnectedAdbDevices(); refreshWirelessInfo(); loadLiveDeviceSettings(); }
       } catch (err) { showToast(err.message); }
     });
   }

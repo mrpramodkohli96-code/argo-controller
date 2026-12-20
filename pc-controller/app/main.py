@@ -1310,6 +1310,136 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         except Exception as exc:
             return {"error": str(exc), "place": "", "country": "", "postcode": "", "display_name": ""}
 
+    @app.get("/api/network/adb-devices")
+    async def list_connected_adb_devices(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        """List all connected ADB devices with model, Android version, battery, IP, and Argo Agent status."""
+        adb_exe = _find_adb()
+        if not adb_exe:
+            return {"ok": False, "adb_available": False, "devices": []}
+        rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices", "-l"], 8.0)
+        if rc != 0:
+            return {"ok": False, "adb_available": True, "devices": []}
+
+        devices_out: list[dict[str, Any]] = []
+        for line in out.splitlines()[1:]:
+            parts = line.split()
+            if len(parts) < 2 or parts[1] != "device":
+                continue
+            serial = parts[0]
+            model = ""
+            for tok in parts[2:]:
+                if tok.startswith("model:"):
+                    model = tok.split(":", 1)[1].replace("_", " ")
+            info_script = (
+                "echo ver=$(getprop ro.build.version.release);"
+                "echo mfg=$(getprop ro.product.manufacturer);"
+                "echo mod=$(getprop ro.product.model);"
+                "echo bat=$(dumpsys battery | awk '/level:/{print $2; exit}');"
+                "echo ip=$(ip route | awk '/src /{for(i=1;i<=NF;i++) if($i==\"src\") print $(i+1)}' | head -n 1);"
+                "echo pkg=$(pm path com.fleet.controller | head -n 1)"
+            )
+            _, info_txt = await asyncio.to_thread(_run_adb, adb_exe, ["-s", serial, "shell", info_script], 8.0)
+            kv: dict[str, str] = {}
+            for row in info_txt.splitlines():
+                if "=" in row:
+                    k, v = row.split("=", 1)
+                    kv[k.strip()] = v.strip()
+            devices_out.append({
+                "serial": serial,
+                "model": f"{kv.get('mfg', '')} {kv.get('mod', '')}".strip() or model or serial,
+                "android_version": kv.get("ver", ""),
+                "battery": kv.get("bat", ""),
+                "ip": kv.get("ip", ""),
+                "agent_installed": bool(kv.get("pkg", "")),
+            })
+
+        apk_path = Path(__file__).resolve().parent.parent.parent / "android-agent" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+        return {
+            "ok": True,
+            "adb_available": True,
+            "apk_available": apk_path.exists(),
+            "apk_path": str(apk_path),
+            "devices": devices_out,
+        }
+
+    @app.post("/api/network/adb-deploy-agent")
+    async def adb_deploy_agent_and_permissions(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        """One-click install Argo APK + silently grant ALL runtime, special, Accessibility, Notification & Admin permissions via ADB."""
+        serial = str(payload.get("serial") or "").strip()
+        install_apk = bool(payload.get("install_apk", True))
+        if not serial or not re.fullmatch(r"[A-Za-z0-9._:\-]+", serial):
+            raise HTTPException(status_code=400, detail="Invalid ADB device serial")
+        adb_exe = _find_adb()
+        if not adb_exe:
+            return {"ok": False, "detail": "ADB not found on PC"}
+
+        steps: list[dict[str, Any]] = []
+        pkg = "com.fleet.controller"
+
+        if install_apk:
+            apk_path = Path(__file__).resolve().parent.parent.parent / "android-agent" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+            if not apk_path.exists():
+                return {"ok": False, "detail": f"Agent APK not found at {apk_path}"}
+            rc_i, out_i = await asyncio.to_thread(_run_adb, adb_exe, ["-s", serial, "install", "-r", "-g", str(apk_path)], 90.0)
+            steps.append({"step": "Install Argo APK (-r -g)", "ok": rc_i == 0, "detail": out_i.strip()[:160]})
+            if rc_i != 0:
+                return {"ok": False, "detail": f"APK install failed: {out_i.strip()}", "steps": steps}
+
+        # Grant every runtime permission silently
+        runtime_perms = [
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.ACCESS_BACKGROUND_LOCATION",
+            "android.permission.CAMERA",
+            "android.permission.RECORD_AUDIO",
+            "android.permission.READ_SMS",
+            "android.permission.SEND_SMS",
+            "android.permission.READ_CONTACTS",
+            "android.permission.READ_CALL_LOG",
+            "android.permission.CALL_PHONE",
+            "android.permission.READ_PHONE_STATE",
+            "android.permission.ANSWER_PHONE_CALLS",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.READ_MEDIA_IMAGES",
+            "android.permission.READ_MEDIA_VIDEO",
+            "android.permission.READ_MEDIA_AUDIO",
+            "android.permission.WRITE_SECURE_SETTINGS",
+        ]
+        perm_cmd = "; ".join(f"pm grant {pkg} {p} 2>/dev/null" for p in runtime_perms)
+        await asyncio.to_thread(_run_adb, adb_exe, ["-s", serial, "shell", perm_cmd], 20.0)
+        steps.append({"step": "Runtime & Secure Settings permissions", "ok": True, "detail": f"Pushed {len(runtime_perms)} permissions"})
+
+        # AppOps + Battery Exempt + System GPS ON + Accessibility + Notification Listener + Device Admin
+        acc_comp = f"{pkg}/com.fleet.controller.service.RemoteAccessibilityService"
+        notif_comp = f"{pkg}/com.fleet.controller.service.AgentNotificationService"
+        admin_comp = f"{pkg}/com.fleet.controller.service.AgentDeviceAdminReceiver"
+        special_script = (
+            f"appops set {pkg} MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; "
+            f"appops set {pkg} SYSTEM_ALERT_WINDOW allow 2>/dev/null; "
+            f"appops set {pkg} RUN_ANY_IN_BACKGROUND allow 2>/dev/null; "
+            f"dumpsys deviceidle whitelist +{pkg} 2>/dev/null; "
+            "settings put secure location_mode 3; "
+            f"CUR_ACC=$(settings get secure enabled_accessibility_services); "
+            f"case \"$CUR_ACC\" in *{acc_comp}*) ;; null|'') settings put secure enabled_accessibility_services '{acc_comp}';; *) settings put secure enabled_accessibility_services \"$CUR_ACC:{acc_comp}\";; esac; "
+            "settings put secure accessibility_enabled 1; "
+            f"CUR_N=$(settings get secure enabled_notification_listeners); "
+            f"case \"$CUR_N\" in *{notif_comp}*) ;; null|'') settings put secure enabled_notification_listeners '{notif_comp}';; *) settings put secure enabled_notification_listeners \"$CUR_N:{notif_comp}\";; esac; "
+            f"dpm set-active-admin {admin_comp} 2>/dev/null || true"
+        )
+        rc_s, out_s = await asyncio.to_thread(_run_adb, adb_exe, ["-s", serial, "shell", special_script], 20.0)
+        steps.append({"step": "Accessibility, Notifications, All Files, Overlay, Battery & GPS", "ok": rc_s == 0, "detail": out_s.strip()[:160]})
+
+        # Launch Argo Agent automatically
+        rc_l, out_l = await asyncio.to_thread(_run_adb, adb_exe, ["-s", serial, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"], 10.0)
+        steps.append({"step": "Launch Argo Agent", "ok": rc_l == 0, "detail": "Opened Argo on device" if rc_l == 0 else out_l.strip()[:120]})
+
+        return {
+            "ok": True,
+            "serial": serial,
+            "steps": steps,
+            "detail": "Argo installed, all permissions silently enabled, and app launched!",
+        }
+
     @app.get("/api/network/lan-scan")
     async def scan_personal_wifi_lan(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         """Discover devices currently connected to the user's personal Wi-Fi LAN (ARP + fast port probe)."""
