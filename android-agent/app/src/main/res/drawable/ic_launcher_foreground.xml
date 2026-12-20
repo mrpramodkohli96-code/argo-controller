@@ -11,12 +11,12 @@
         android:strokeLineCap="round"
         android:pathData="M60,22 A38,38 0 1,1 26,77" />
     <path
-        android:fillColor="#FFFFFF"
+        android:fillColor="#FAF8F4"
         android:pathData="M60,30 L84,86 H70 L65,73 H55 L50,86 H36 Z" />
     <path
-        android:fillColor="#0B57D0"
+        android:fillColor="#252420"
         android:pathData="M57,62 L60,51 L63,62 Z" />
     <path
-        android:fillColor="#7EF0D8"
+        android:fillColor="#D46B43"
         android:pathData="M86,34 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
 </vector>
