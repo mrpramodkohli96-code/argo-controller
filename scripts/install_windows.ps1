@@ -62,6 +62,7 @@ $shortcuts = @(
 foreach ($lnkPath in $shortcuts) {
     $lnk = $sh.CreateShortcut($lnkPath)
     $lnk.TargetPath = $InstalledExe
+    $lnk.Arguments = ""
     $lnk.WorkingDirectory = $InstallDir
     $lnk.IconLocation = "$InstalledExe,0"
     $lnk.Description = "Argo - Private Multi-Device PC Controller"
