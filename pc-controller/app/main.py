@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 
@@ -240,8 +241,57 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "location_interval_sec": settings.get("location_interval_sec", 10),
         }
 
+    # Security helpers: local-only detection + sliding-window rate limiting
+    _rate_lock = threading.Lock()
+    _rate_buckets: dict[str, list[float]] = {}
+
+    def _client_ip(request: Request) -> str:
+        cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+        if cf_ip:
+            return cf_ip
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            return xff.split(",", 1)[0].strip()
+        return (request.client.host if request.client else "unknown").strip().lower()
+
+    def _check_rate_limit(key: str, limit: int, window_sec: float) -> None:
+        now = time.monotonic()
+        cutoff = now - window_sec
+        with _rate_lock:
+            hits = [t for t in _rate_buckets.get(key, []) if t > cutoff]
+            if len(hits) >= limit:
+                retry_after = max(1, int(hits[0] + window_sec - now))
+                _rate_buckets[key] = hits
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Too many failed attempts. Try again in {retry_after}s.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+            _rate_buckets[key] = hits
+
+    def _record_rate_failure(key: str, window_sec: float) -> None:
+        now = time.monotonic()
+        cutoff = now - window_sec
+        with _rate_lock:
+            hits = [t for t in _rate_buckets.get(key, []) if t > cutoff]
+            hits.append(now)
+            _rate_buckets[key] = hits
+
+    def _clear_rate_limit(key: str) -> None:
+        with _rate_lock:
+            _rate_buckets.pop(key, None)
+
+    def _is_local_request(request: Request) -> bool:
+        proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip", "forwarded")
+        if any(request.headers.get(h) for h in proxy_headers):
+            return False
+        host = (request.client.host if request.client else "").strip().lower()
+        return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
+
     @app.post("/api/auth/register")
-    def register(req: RegisterRequest) -> dict[str, Any]:
+    def register(req: RegisterRequest, request: Request) -> dict[str, Any]:
+        if not _is_local_request(request):
+            raise HTTPException(status_code=403, detail="Account registration is restricted to the local PC")
         if db.get_user_by_email(req.email):
             raise HTTPException(status_code=409, detail="Email is already registered")
         user = db.create_user(req.email, req.name, hash_password(req.password))
@@ -256,10 +306,15 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/auth/login")
-    def login(req: LoginRequest) -> dict[str, Any]:
+    def login(req: LoginRequest, request: Request) -> dict[str, Any]:
+        ip = _client_ip(request)
+        rk = f"login:{ip}"
+        _check_rate_limit(rk, limit=8, window_sec=300)
         user = db.get_user_by_email(req.email)
         if not user or not verify_password(req.password, user["password_hash"]):
+            _record_rate_failure(rk, window_sec=300)
             raise HTTPException(status_code=401, detail="Invalid email or password")
+        _clear_rate_limit(rk)
         safe_user = {
             "id": user["id"],
             "email": user["email"],
@@ -283,13 +338,6 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=409, detail="Email is already in use by another account")
         token = create_token({"sub": updated["id"], "email": updated["email"], "role": "user"}, expires_in_sec=30 * 86400)
         return {"ok": True, "token": token, "user": updated}
-
-    def _is_local_request(request: Request) -> bool:
-        proxy_headers = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip", "forwarded")
-        if any(request.headers.get(h) for h in proxy_headers):
-            return False
-        host = (request.client.host if request.client else "").strip().lower()
-        return host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1")
 
     @app.get("/api/auth/session")
     def local_session(request: Request) -> dict[str, Any]:
@@ -2205,10 +2253,18 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/admin/pair/redeem")
-    def redeem_admin_pair(req: RedeemAdminLinkRequest) -> dict[str, Any]:
+    def redeem_admin_pair(req: RedeemAdminLinkRequest, request: Request) -> dict[str, Any]:
+        ip_key = f"redeem_admin:{_client_ip(request)}"
+        glob_key = "redeem_admin:__global__"
+        _check_rate_limit(ip_key, limit=5, window_sec=600)
+        _check_rate_limit(glob_key, limit=15, window_sec=600)
         row = db.consume_admin_link_code(req.code)
         if not row:
+            _record_rate_failure(ip_key, window_sec=600)
+            _record_rate_failure(glob_key, window_sec=600)
             raise HTTPException(status_code=400, detail="Invalid or expired admin link code")
+        _clear_rate_limit(ip_key)
+        _clear_rate_limit(glob_key)
         user = db.get_user_by_id(row["owner_id"])
         if not user:
             raise HTTPException(status_code=400, detail="Owner account not found")
@@ -2229,10 +2285,18 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/pairing/redeem")
-    def redeem_pairing(req: RedeemPairingRequest) -> dict[str, Any]:
+    def redeem_pairing(req: RedeemPairingRequest, request: Request) -> dict[str, Any]:
+        ip_key = f"redeem_pair:{_client_ip(request)}"
+        glob_key = "redeem_pair:__global__"
+        _check_rate_limit(ip_key, limit=5, window_sec=600)
+        _check_rate_limit(glob_key, limit=15, window_sec=600)
         pairing = db.consume_pairing_code(req.code)
         if not pairing:
+            _record_rate_failure(ip_key, window_sec=600)
+            _record_rate_failure(glob_key, window_sec=600)
             raise HTTPException(status_code=400, detail="Invalid or expired pairing code")
+        _clear_rate_limit(ip_key)
+        _clear_rate_limit(glob_key)
         owner = db.get_user_by_id(pairing["owner_id"])
         if not owner:
             raise HTTPException(status_code=400, detail="Owner account not found")
@@ -2267,10 +2331,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
 
     @app.post("/api/device/login-pair")
-    def device_login_pair(req: DirectLoginPairRequest) -> dict[str, Any]:
+    def device_login_pair(req: DirectLoginPairRequest, request: Request) -> dict[str, Any]:
+        rk = f"login:{_client_ip(request)}"
+        _check_rate_limit(rk, limit=8, window_sec=300)
         user = db.get_user_by_email(req.email)
         if not user or not verify_password(req.password, user["password_hash"]):
+            _record_rate_failure(rk, window_sec=300)
             raise HTTPException(status_code=401, detail="Invalid email or password")
+        _clear_rate_limit(rk)
         device = db.upsert_device(
             owner_id=user["id"],
             name=req.device_name,
