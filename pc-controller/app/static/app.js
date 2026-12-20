@@ -62,6 +62,36 @@
     { key: "screen", cap: "screen_active", label: "Screen Capture Active", short: "Screen Active" },
   ];
 
+  function askConfirm({ title = "Confirm Action", message = "Are you sure?", confirmText = "Confirm", danger = true } = {}) {
+    return new Promise((resolve) => {
+      const dlg = $("confirm-dialog");
+      if (!dlg) return resolve(window.confirm(message));
+      $("confirm-title").textContent = title;
+      $("confirm-message").textContent = message;
+      const okBtn = $("confirm-ok-btn");
+      const cancelBtn = $("confirm-cancel-btn");
+      okBtn.textContent = confirmText;
+      okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+      const finish = (val) => {
+        okBtn.removeEventListener("click", onOk);
+        cancelBtn.removeEventListener("click", onCancel);
+        dlg.removeEventListener("cancel", onCancel);
+        dlg.removeEventListener("click", onBackdrop);
+        if (dlg.open) dlg.close();
+        resolve(val);
+      };
+      const onOk = () => finish(true);
+      const onCancel = () => finish(false);
+      const onBackdrop = (e) => { if (e.target === dlg) finish(false); };
+      okBtn.addEventListener("click", onOk);
+      cancelBtn.addEventListener("click", onCancel);
+      dlg.addEventListener("cancel", onCancel);
+      dlg.addEventListener("click", onBackdrop);
+      dlg.showModal();
+      setTimeout(() => cancelBtn.focus(), 20);
+    });
+  }
+
   function showToast(msg) {
     const region = $("toast-region");
     if (!region) return;
@@ -1756,9 +1786,9 @@
 
   $("lightbox-prev").addEventListener("click", () => openLightboxAt(state.lightboxIndex - 1));
   $("lightbox-next").addEventListener("click", () => openLightboxAt(state.lightboxIndex + 1));
-  $("lightbox-delete").addEventListener("click", () => {
+  $("lightbox-delete").addEventListener("click", async () => {
     const item = state.mediaFiltered[state.lightboxIndex];
-    if (!item || !confirm(`Delete ${item.name} from phone?`)) return;
+    if (!item || !(await askConfirm({ title: "Delete Media?", message: `Permanently delete ${item.name} from your phone?`, confirmText: "Delete" }))) return;
     sendCommand("delete_media", { uri: item.uri, path: item.path || "" });
     $("media-lightbox-dialog").close();
   });
@@ -1924,7 +1954,7 @@
       del.className = "btn btn-danger btn-sm";
       del.textContent = "Delete";
       del.addEventListener("click", async () => {
-        if (!confirm(`Delete ${c.filename} from PC?`)) return;
+        if (!(await askConfirm({ title: "Delete Recording?", message: `Permanently delete ${c.filename} from your PC?`, confirmText: "Delete" }))) return;
         const folder = c.kind === "screen_record" ? "Screen" : c.kind === "audio_capture" ? "Voice" : c.kind === "video_capture" ? "Videos" : "Photos";
         try {
           await api(`/api/captures/${encodeURIComponent(c.transfer_id)}?filename=${encodeURIComponent(c.filename)}&folder=${encodeURIComponent(folder)}`, { method: "DELETE" });
@@ -2030,8 +2060,8 @@
       delBtn.type = "button";
       delBtn.className = "btn btn-danger btn-sm";
       delBtn.textContent = "Delete";
-      delBtn.addEventListener("click", () => {
-        if (!confirm(`Delete ${item.name} from phone?`)) return;
+      delBtn.addEventListener("click", async () => {
+        if (!(await askConfirm({ title: "Delete Media?", message: `Permanently delete ${item.name} from your phone?`, confirmText: "Delete" }))) return;
         sendCommand("delete_media", { uri: item.uri, path: item.path || "" });
       });
       actions.appendChild(prevBtn);
@@ -2150,8 +2180,8 @@
       });
       const del = document.createElement("button");
       del.type = "button"; del.className = "btn btn-danger btn-sm"; del.textContent = "Delete";
-      del.addEventListener("click", () => {
-        if (!confirm(`Delete ${f.name}?`)) return;
+      del.addEventListener("click", async () => {
+        if (!(await askConfirm({ title: "Delete File?", message: `Permanently delete ${f.name} from your phone?`, confirmText: "Delete" }))) return;
         sendCommand("delete_file", { path: f.path });
         setTimeout(() => loadFilesAt(), 700);
       });
@@ -2211,14 +2241,14 @@
     runSmsAction("mark_read", ids);
   });
   $("btn-sms-mark-all-read").addEventListener("click", () => runSmsAction("mark_all_read"));
-  $("btn-sms-delete-sel").addEventListener("click", () => {
+  $("btn-sms-delete-sel").addEventListener("click", async () => {
     const ids = Array.from(state.smsSelectedIds);
     if (!ids.length) return showToast("Select at least one message");
-    if (!confirm(`Delete ${ids.length} selected SMS message(s)?`)) return;
+    if (!(await askConfirm({ title: "Delete Messages?", message: `Permanently delete ${ids.length} selected SMS message(s)?`, confirmText: "Delete" }))) return;
     runSmsAction("delete", ids);
   });
-  $("btn-sms-delete-all").addEventListener("click", () => {
-    if (!confirm("Delete ALL SMS messages from phone?")) return;
+  $("btn-sms-delete-all").addEventListener("click", async () => {
+    if (!(await askConfirm({ title: "Delete ALL SMS?", message: "This will permanently delete ALL SMS messages from your phone.", confirmText: "Delete All" }))) return;
     runSmsAction("delete_all");
   });
 
@@ -2520,7 +2550,7 @@
     await refreshDevices();
   });
   $("btn-unpair-device").addEventListener("click", async () => {
-    if (!state.selectedId || !confirm("Unpair this device and revoke its access token?")) return;
+    if (!state.selectedId || !(await askConfirm({ title: "Unpair Device?", message: "Unpair this device and revoke its access token?", confirmText: "Unpair" }))) return;
     await api(`/api/devices/${encodeURIComponent(state.selectedId)}`, { method: "DELETE" });
     state.selectedId = "";
     await refreshDevices();
@@ -3157,7 +3187,7 @@
   }
   async function triggerLostMode() {
     if (!state.selectedId) return showToast("Select a device first");
-    if (!confirm("Activate Lost Mode? Locks phone, forces 1s GPS, sounds max siren, and snaps a front photo.")) return;
+    if (!(await askConfirm({ title: "Activate Lost Mode?", message: "Locks phone, forces 1s high-accuracy GPS, sounds max siren, and snaps a front selfie.", confirmText: "Activate" }))) return;
     const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/lost-mode`, { method: "POST" });
     showToast(r.detail || "Lost Mode activated");
   }

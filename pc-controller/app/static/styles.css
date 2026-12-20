@@ -1634,6 +1634,38 @@
   }
   .preview-audio { width: 100%; margin-top: 8px; }
   .captures-wide-list { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 8px; max-height: 360px; }
+  /* Custom Warm Alabaster Confirmation Dialog */
+  .confirm-modal {
+    width: min(410px, 92vw);
+    padding: 22px 22px 18px !important;
+    border-radius: 24px !important;
+    background: var(--surface-active) !important;
+    border: 1px solid var(--border) !important;
+    box-shadow: 0 26px 64px rgba(37, 36, 32, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.9) !important;
+    animation: confirmPop 220ms var(--ease-spring) both;
+  }
+  .confirm-modal::backdrop {
+    background: rgba(37, 36, 32, 0.36) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
+  }
+  @keyframes confirmPop {
+    from { opacity: 0; transform: scale(0.94) translateY(8px); }
+    to { opacity: 1; transform: scale(1) translateY(0); }
+  }
+  .confirm-body { display: flex; gap: 14px; align-items: flex-start; }
+  .confirm-icon {
+    width: 42px; height: 42px; border-radius: 14px; flex-shrink: 0;
+    background: #f2e5de; color: #b84a3c; border: 1px solid #e5c3b5;
+    display: grid; place-items: center;
+  }
+  .confirm-icon svg { width: 20px; height: 20px; }
+  .confirm-texts { display: grid; gap: 4px; min-width: 0; }
+  .confirm-texts h3 { font-size: 16px; font-weight: 700; color: var(--text); }
+  .confirm-texts p { font-size: 13px; line-height: 1.45; word-break: break-word; }
+  .confirm-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 20px; }
+  [data-theme="dark"] .confirm-modal { background: #1e2026 !important; border-color: #323640 !important; box-shadow: 0 26px 64px rgba(0, 0, 0, 0.55) !important; }
+  [data-theme="dark"] .confirm-icon { background: rgba(184, 74, 60, 0.2); border-color: rgba(184, 74, 60, 0.4); color: #f48c7e; }
   /* Draw-Once 3x3 Pattern Lock Pad */
   .pattern-panel {
     display: flex;
