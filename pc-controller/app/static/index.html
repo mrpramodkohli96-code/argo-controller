@@ -40,7 +40,7 @@
         </div>
         <div class="brand-text">
           <strong class="brand-title">Argo</strong>
-          <span class="brand-sub">v3.2</span>
+          <span class="brand-sub">v3.3</span>
         </div>
       </div>
 
@@ -121,7 +121,7 @@
             <span class="fps-badge">120Hz</span>
           </div>
           <div class="footer-credit">
-            <strong>Argo v3.2.0</strong>
+            <strong>Argo v3.3.0</strong>
             <span>Created by Pramod Kumar Kohli (Ronnie)</span>
           </div>
         </div>
@@ -321,11 +321,20 @@
                   </div>
 
                   <div class="card">
-                    <h3>Call, Open URL &amp; Volume</h3>
+                    <div class="card-header">
+                      <h3>Call, Open URL &amp; Volume</h3>
+                      <span id="call-state-pill" class="pill pill-muted">Idle</span>
+                    </div>
                     <form id="dial-form" class="inline-form">
                       <input type="tel" id="dial-number" placeholder="Phone number to dial..." />
-                      <button type="submit" class="btn btn-secondary btn-sm">Call</button>
+                      <button type="submit" class="btn btn-primary btn-sm">Call</button>
                     </form>
+                    <div class="btn-group">
+                      <button type="button" id="btn-answer-call" class="btn btn-secondary btn-sm" title="Answer incoming call">Answer</button>
+                      <button type="button" id="btn-end-call" class="btn btn-danger btn-sm" title="End or reject call (Alt+E)">End Call</button>
+                      <button type="button" id="btn-toggle-speaker" class="btn btn-ghost btn-sm">Speaker</button>
+                      <button type="button" id="btn-toggle-mute" class="btn btn-ghost btn-sm">Mute</button>
+                    </div>
                     <form id="open-url-form" class="inline-form">
                       <input type="url" id="open-url-input" placeholder="https://example.com" />
                       <button type="submit" class="btn btn-secondary btn-sm">Open</button>
@@ -436,9 +445,9 @@
                   <div class="action-grid mt-xs">
                     <button type="button" class="btn btn-secondary" data-cmd="lock">Lock Screen</button>
                     <button type="button" class="btn btn-primary" id="btn-screen-unlock">Unlock → Home</button>
+                    <button type="button" class="btn btn-danger" id="btn-screen-end-call">End Call</button>
                     <button type="button" class="btn btn-secondary" data-cmd="ring">Ring Alarm</button>
                     <button type="button" class="btn btn-secondary" data-cmd="stop_ring">Stop Ring</button>
-                    <button type="button" class="btn btn-secondary" data-cmd="vibrate">Vibrate</button>
                     <button type="button" class="btn btn-secondary" data-cmd="global_action" data-param-action="take_screenshot">Screenshot</button>
                   </div>
                 </div>
@@ -1160,6 +1169,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=10"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

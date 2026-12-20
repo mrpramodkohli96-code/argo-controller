@@ -25,6 +25,8 @@
     syncTimerStarted: false,
     ringOn: false,
     vibrateOn: false,
+    speakerOn: false,
+    micMuted: false,
     mediaCache: [],
     mediaFiltered: [],
     lightboxIndex: -1,
@@ -651,6 +653,24 @@
     $("info-patch").textContent = tel.security_patch ? `Patch ${tel.security_patch}` : `${dev.manufacturer || ""} ${dev.model || ""}`.trim();
     $("info-toggles").textContent = `GPS ${gpsOn ? "ON" : "OFF"} • Dev ${devOn ? "ON" : "OFF"}`;
     $("info-uptime").textContent = `ADB Wi-Fi ${wadbOn ? "ON" : "OFF"} • Up ${formatUptime(tel.uptime_sec)}`;
+
+    // Live Call State Badge & Speaker/Mute toggles
+    const callPill = $("call-state-pill");
+    if (callPill) {
+      const cs = tel.call_state || "Idle";
+      callPill.textContent = cs;
+      callPill.className = "pill " + (cs === "In Call" ? "pill-online" : cs === "Ringing" ? "pill-connecting" : "pill-muted");
+    }
+    if (tel.speaker_on !== undefined) {
+      state.speakerOn = Boolean(tel.speaker_on);
+      $("btn-toggle-speaker").classList.toggle("btn-primary", state.speakerOn);
+      $("btn-toggle-speaker").classList.toggle("btn-ghost", !state.speakerOn);
+    }
+    if (tel.mic_muted !== undefined) {
+      state.micMuted = Boolean(tel.mic_muted);
+      $("btn-toggle-mute").classList.toggle("btn-danger", state.micMuted);
+      $("btn-toggle-mute").classList.toggle("btn-ghost", !state.micMuted);
+    }
   }
 
   // ---- Saved Passcode & Unlock + Stop All Actions ----
@@ -1143,6 +1163,21 @@
     const num = $("dial-number").value.trim();
     if (num) runSmartAction("dial", { number: num });
   });
+  $("btn-answer-call").addEventListener("click", () => runSmartAction("answer_call", {}));
+  $("btn-end-call").addEventListener("click", () => runSmartAction("end_call", {}));
+  $("btn-screen-end-call").addEventListener("click", () => runSmartAction("end_call", {}));
+  $("btn-toggle-speaker").addEventListener("click", () => {
+    state.speakerOn = !state.speakerOn;
+    $("btn-toggle-speaker").classList.toggle("btn-primary", state.speakerOn);
+    $("btn-toggle-speaker").classList.toggle("btn-ghost", !state.speakerOn);
+    sendCommand("speakerphone", { enabled: state.speakerOn });
+  });
+  $("btn-toggle-mute").addEventListener("click", () => {
+    state.micMuted = !state.micMuted;
+    $("btn-toggle-mute").classList.toggle("btn-danger", state.micMuted);
+    $("btn-toggle-mute").classList.toggle("btn-ghost", !state.micMuted);
+    sendCommand("mute_mic", { muted: state.micMuted });
+  });
   $("open-url-form").addEventListener("submit", (e) => {
     e.preventDefault();
     const url = $("open-url-input").value.trim();
@@ -1618,6 +1653,15 @@
       prevBtn.className = "btn btn-primary btn-sm";
       prevBtn.textContent = "Preview";
       prevBtn.addEventListener("click", () => openLightboxAt(idx));
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "btn btn-secondary btn-sm";
+      dlBtn.textContent = "↓";
+      dlBtn.title = "Download to PC";
+      dlBtn.addEventListener("click", () => {
+        showToast(`Downloading ${item.name}...`);
+        sendCommand("upload_media", { uri: item.uri, name: item.name, mime: item.mime });
+      });
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "btn btn-danger btn-sm";
@@ -1627,6 +1671,7 @@
         sendCommand("delete_media", { uri: item.uri, path: item.path || "" });
       });
       actions.appendChild(prevBtn);
+      actions.appendChild(dlBtn);
       actions.appendChild(delBtn);
 
       info.appendChild(name);
@@ -2296,6 +2341,19 @@
   // Backdrop click closes dialogs
   document.querySelectorAll("dialog.modal").forEach((dlg) => {
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
+  });
+
+  // Quick Keyboard Shortcuts (Alt + Key)
+  document.addEventListener("keydown", (e) => {
+    if (!e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName)) return;
+    const k = e.key.toLowerCase();
+    if (k === "l") { e.preventDefault(); sendCommand("lock"); }
+    else if (k === "u") { e.preventDefault(); $("btn-unlock-device").click(); }
+    else if (k === "e") { e.preventDefault(); runSmartAction("end_call", {}); }
+    else if (k === "s") { e.preventDefault(); triggerStopAllActions(); }
+    else if (k === "g") { e.preventDefault(); switchTab("location"); }
+    else if (k === "m") { e.preventDefault(); switchTab("messages"); }
+    else if (k === "f") { e.preventDefault(); switchTab("media"); }
   });
 
   init();

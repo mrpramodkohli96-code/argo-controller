@@ -574,6 +574,26 @@ class AgentService : Service() {
             }
             "launch_app" -> controller.launchApp(params.optString("package"))
             "dial" -> controller.dialNumber(params.optString("number"))
+            "end_call" -> {
+                val msg = controller.endCall()
+                sendTelemetry()
+                msg
+            }
+            "answer_call" -> {
+                val msg = controller.answerCall()
+                sendTelemetry()
+                msg
+            }
+            "speakerphone" -> {
+                val msg = controller.setSpeakerphone(params.optBoolean("enabled", true))
+                sendTelemetry()
+                msg
+            }
+            "mute_mic" -> {
+                val msg = controller.setMicMuted(params.optBoolean("muted", true))
+                sendTelemetry()
+                msg
+            }
             "open_url" -> controller.openUrl(params.optString("url"))
             "get_notifications" -> {
                 val nSvc = AgentNotificationService.instance

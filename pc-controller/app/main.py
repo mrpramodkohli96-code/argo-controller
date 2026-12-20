@@ -269,9 +269,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
         return {"token": token, "user": safe_user}
 
-    APP_VERSION = "3.2.0"
+    APP_VERSION = "3.3.0"
     APP_CREATOR = "Pramod Kumar Kohli (Ronnie)"
     APP_CHANGELOG = [
+        {
+            "version": "3.3.0",
+            "date": "2026-12-20",
+            "title": "Full Call Controls, Audit Fixes, Direct Media Download & Keyboard Shortcuts",
+            "items": [
+                "Added complete Call Controls: Answer Call, End Call, Speakerphone ON/OFF, Mute Mic ON/OFF, and live Call State badge (Idle / Ringing / In Call).",
+                "Added ANSWER_PHONE_CALLS & MODIFY_AUDIO_SETTINGS permissions with ADB KEYCODE_ENDCALL / KEYCODE_CALL + Accessibility hangup fallback.",
+                "Added persistent disk fallback for /api/transfers so captured photos & videos remain downloadable even after PC restart.",
+                "Added missing psutil & pystray to requirements.txt and fixed scripts/start_pc_app.bat to use pythonw.exe / py -3 directly.",
+                "Added direct Download button on every Photo/Video gallery card and quick keyboard shortcuts (Alt+L Lock, Alt+U Unlock, Alt+E End Call, Alt+S Stop All, Alt+G Location).",
+            ],
+        },
         {
             "version": "3.2.0",
             "date": "2026-12-20",
@@ -513,6 +525,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 results.append({"permission": "WRITE_SECURE_SETTINGS", "ok": rc_ws == 0, "via": "adb", "detail": msg_ws or "granted"})
                 rc_ps, msg_ps = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pm", "grant", pkg, "android.permission.READ_PHONE_STATE"])
                 results.append({"permission": "READ_PHONE_STATE (SIM Info)", "ok": rc_ps == 0, "via": "adb", "detail": msg_ps or "granted"})
+                rc_ac, msg_ac = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pm", "grant", pkg, "android.permission.ANSWER_PHONE_CALLS"])
+                results.append({"permission": "ANSWER_PHONE_CALLS (End/Answer Call)", "ok": rc_ac == 0, "via": "adb", "detail": msg_ac or "granted"})
 
             if perm_key in ("all", "battery", "battery_exempt") and (not only_missing or not caps.get("battery_exempt")):
                 rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "dumpsys", "deviceidle", "whitelist", f"+{pkg}"])
@@ -1090,6 +1104,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 if rc != 0:
                     rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "am", "start", "-a", "android.intent.action.DIAL", "-d", f"tel:{num}"])
                 return {"ok": rc == 0, "via": "adb", "detail": f"Calling {num}" if rc == 0 else msg}
+            if action == "end_call":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_ENDCALL"])
+                await hub.send_command(user["id"], device_id, "end_call", {}, await_ack=False)
+                return {"ok": rc == 0, "via": "adb", "detail": "Call ended" if rc == 0 else msg}
+            if action == "answer_call":
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_CALL"])
+                await hub.send_command(user["id"], device_id, "answer_call", {}, await_ack=False)
+                return {"ok": rc == 0, "via": "adb", "detail": "Call answered" if rc == 0 else msg}
             if action == "open_url":
                 url = str(params.get("url") or "").strip()
                 if not url:
@@ -1366,13 +1388,26 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> FileResponse:
         meta = transfer_registry.get(transfer_id)
-        if not meta or meta["owner_id"] != user["id"]:
-            raise HTTPException(status_code=404, detail="Transfer not found")
-        path = Path(meta["path"])
+        if meta:
+            if meta["owner_id"] != user["id"]:
+                raise HTTPException(status_code=404, detail="Transfer not found")
+            path = Path(meta["path"])
+            filename = meta["filename"]
+            mime = meta["mime"]
+        else:
+            # Disk fallback so previously captured files stay downloadable after PC restart
+            if not re.fullmatch(r"[a-f0-9]{16,32}", transfer_id):
+                raise HTTPException(status_code=404, detail="Transfer not found")
+            matches = list(transfers_dir.glob(f"{transfer_id}_*"))
+            if not matches:
+                raise HTTPException(status_code=404, detail="Transfer not found")
+            path = matches[0]
+            filename = path.name.split("_", 1)[1] if "_" in path.name else path.name
+            mime = "application/octet-stream"
         if not path.exists():
             raise HTTPException(status_code=404, detail="File missing")
-        headers = {"Content-Disposition": f'attachment; filename="{meta["filename"]}"'} if download else {}
-        return FileResponse(path, media_type=meta["mime"], headers=headers)
+        headers = {"Content-Disposition": f'attachment; filename="{filename}"'} if download else {}
+        return FileResponse(path, media_type=mime, headers=headers)
 
     @app.post("/api/devices/{device_id}/upload-to-device")
     async def upload_to_device(

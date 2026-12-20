@@ -193,6 +193,16 @@ class DeviceController(private val context: Context) {
             put("ram_total_gb", Math.round(ramTotalGb * 10.0) / 10.0)
             put("ram_free_gb", Math.round(ramFreeGb * 10.0) / 10.0)
             put("ringer_mode", ringerMode)
+            val callStateStr = runCatching {
+                when (audio.mode) {
+                    AudioManager.MODE_RINGTONE -> "Ringing"
+                    AudioManager.MODE_IN_CALL, AudioManager.MODE_IN_COMMUNICATION -> "In Call"
+                    else -> "Idle"
+                }
+            }.getOrDefault("Idle")
+            put("call_state", callStateStr)
+            put("speaker_on", runCatching { audio.isSpeakerphoneOn }.getOrDefault(false))
+            put("mic_muted", runCatching { audio.isMicrophoneMute }.getOrDefault(false))
             put("screen_on", pm.isInteractive)
             put("gps_enabled", gpsEnabled)
             put("developer_enabled", devEnabled)
@@ -411,6 +421,72 @@ class DeviceController(private val context: Context) {
         }
         context.startActivity(intent)
         return if (hasCall) "Calling $cleaned" else "Opened dialer for $cleaned"
+    }
+
+    @SuppressLint("MissingPermission")
+    fun endCall(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val canAnswer = ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+            if (canAnswer) {
+                val tm = context.getSystemService(Context.TELECOM_SERVICE) as android.telecom.TelecomManager
+                @Suppress("DEPRECATION")
+                val ended = runCatching { tm.endCall() }.getOrDefault(false)
+                if (ended) return "Call ended"
+            }
+        }
+        // Fallback: try clicking Hangup / End Call button via Accessibility
+        val acc = RemoteAccessibilityService.instance
+        if (acc != null) {
+            val tree = acc.dumpUiTree()
+            for (i in 0 until tree.length()) {
+                val n = tree.getJSONObject(i)
+                val label = "${n.optString("text")} ${n.optString("desc")} ${n.optString("view_id")}".lowercase()
+                if (label.contains("end call") || label.contains("hang up") || label.contains("decline") || label.contains("reject")) {
+                    acc.tap(n.optDouble("nx", 0.5), n.optDouble("ny", 0.85))
+                    return "Tapped End Call"
+                }
+            }
+        }
+        throw IllegalStateException("Grant ANSWER_PHONE_CALLS or connect ADB to end call")
+    }
+
+    @SuppressLint("MissingPermission")
+    fun answerCall(): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val canAnswer = ContextCompat.checkSelfPermission(context, Manifest.permission.ANSWER_PHONE_CALLS) == PackageManager.PERMISSION_GRANTED
+            if (canAnswer) {
+                val tm = context.getSystemService(Context.TELECOM_SERVICE) as android.telecom.TelecomManager
+                @Suppress("DEPRECATION")
+                val ok = runCatching { tm.acceptRingingCall(); true }.getOrDefault(false)
+                if (ok) return "Call answered"
+            }
+        }
+        val acc = RemoteAccessibilityService.instance
+        if (acc != null) {
+            val tree = acc.dumpUiTree()
+            for (i in 0 until tree.length()) {
+                val n = tree.getJSONObject(i)
+                val label = "${n.optString("text")} ${n.optString("desc")}".lowercase()
+                if (label.contains("answer") || label.contains("accept")) {
+                    acc.tap(n.optDouble("nx", 0.5), n.optDouble("ny", 0.85))
+                    return "Tapped Answer"
+                }
+            }
+        }
+        throw IllegalStateException("Grant ANSWER_PHONE_CALLS or connect ADB to answer call")
+    }
+
+    fun setSpeakerphone(enabled: Boolean): String {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        @Suppress("DEPRECATION")
+        audio.isSpeakerphoneOn = enabled
+        return if (enabled) "Speakerphone ON" else "Speakerphone OFF"
+    }
+
+    fun setMicMuted(muted: Boolean): String {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.isMicrophoneMute = muted
+        return if (muted) "Microphone muted" else "Microphone unmuted"
     }
 
     fun openUrl(url: String): String {
