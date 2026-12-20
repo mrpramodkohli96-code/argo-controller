@@ -1861,6 +1861,25 @@
     });
   });
   if ($("btn-refresh-captures")) $("btn-refresh-captures").addEventListener("click", loadPersistentCaptures);
+  if ($("btn-captures-choose-folder")) {
+    $("btn-captures-choose-folder").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/settings/browse-folder", { method: "POST" });
+        if (res.ok && res.save_dir) {
+          if ($("setting-save-dir")) $("setting-save-dir").value = res.save_dir;
+          showToast(`PC Save Folder set: ${res.save_dir}`);
+          loadPersistentCaptures();
+        }
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
+  function formatCaptureTime(ts) {
+    if (!ts) return "";
+    const d = new Date(Number(ts) * 1000);
+    if (isNaN(d.getTime())) return "";
+    return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
 
   function renderRecentCaptures() {
     const list = $("recent-captures-list");
@@ -1887,18 +1906,37 @@
       title.style.display = "block";
       title.style.fontSize = "12.5px";
       const sub = document.createElement("span");
-      sub.className = "muted small";
+      sub.className = "muted small tabular";
       const tag = c.kind === "audio_capture" ? "Voice" : c.kind === "screen_record" ? "Screen" : c.kind === "video_capture" ? "Video" : "Photo";
-      sub.textContent = `${tag} • ${formatSize(c.size)}${c.saved_path ? " • Saved" : ""}`;
+      const when = formatCaptureTime(c.created_at || Math.floor(Date.now() / 1000));
+      sub.textContent = `${tag} • ${formatSize(c.size)}${when ? " • " + when : ""} • PC Only`;
       left.appendChild(title);
       left.appendChild(sub);
+      const acts = document.createElement("div");
+      acts.className = "btn-group";
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "btn btn-secondary btn-sm";
       btn.textContent = c.kind === "photo_capture" ? "View" : "Play";
       btn.addEventListener("click", () => showCaptureInPlayer(c, c.authUrl, c.dlUrl));
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn btn-danger btn-sm";
+      del.textContent = "Delete";
+      del.addEventListener("click", async () => {
+        if (!confirm(`Delete ${c.filename} from PC?`)) return;
+        const folder = c.kind === "screen_record" ? "Screen" : c.kind === "audio_capture" ? "Voice" : c.kind === "video_capture" ? "Videos" : "Photos";
+        try {
+          await api(`/api/captures/${encodeURIComponent(c.transfer_id)}?filename=${encodeURIComponent(c.filename)}&folder=${encodeURIComponent(folder)}`, { method: "DELETE" });
+          state.recentCaptures = state.recentCaptures.filter((x) => x.filename !== c.filename);
+          renderRecentCaptures();
+          showToast(`Deleted ${c.filename}`);
+        } catch (e) { showToast(e.message); }
+      });
+      acts.appendChild(btn);
+      acts.appendChild(del);
       row.appendChild(left);
-      row.appendChild(btn);
+      row.appendChild(acts);
       list.appendChild(row);
     }
   }

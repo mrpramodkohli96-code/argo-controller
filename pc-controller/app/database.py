@@ -632,6 +632,18 @@ class Database:
                 (transcript, owner_id, transfer_id),
             )
 
+    def delete_capture(self, owner_id: str, transfer_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM captures WHERE owner_id = ? AND transfer_id = ?",
+                (owner_id, transfer_id),
+            ).fetchone()
+            conn.execute(
+                "DELETE FROM captures WHERE owner_id = ? AND transfer_id = ?",
+                (owner_id, transfer_id),
+            )
+            return dict(row) if row else None
+
     @staticmethod
     def _format_device(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)

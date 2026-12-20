@@ -210,10 +210,8 @@ class CameraCaptureService : Service() {
     }
 
     private fun outputFile(prefix: String, ext: String): File {
-        val dir = File(
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-            "Argo"
-        )
+        // Save ONLY to app temp cache — uploaded to PC and deleted immediately so nothing stays on phone!
+        val dir = File(cacheDir, "argo_tmp")
         if (!dir.exists()) dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         return File(dir, "${prefix}_${stamp}.$ext")
@@ -244,9 +242,11 @@ class CameraCaptureService : Service() {
                 buf.get(bytes)
                 outFile.writeBytes(bytes)
                 Thread {
-                    runCatching {
+                    val ok = runCatching {
                         DeviceController(this).uploadFileToPc(http, AgentPrefs(this), outFile.absolutePath, "photo_capture", "image/jpeg")
-                    }
+                        true
+                    }.getOrDefault(false)
+                    if (ok) runCatching { outFile.delete() }
                     stopSelf()
                 }.start()
             } finally {
@@ -340,9 +340,11 @@ class CameraCaptureService : Service() {
         cleanupCameraOnly()
         if (file != null && file.exists()) {
             Thread {
-                runCatching {
+                val ok = runCatching {
                     DeviceController(this).uploadFileToPc(http, AgentPrefs(this), file.absolutePath, "video_capture", "video/mp4")
-                }
+                    true
+                }.getOrDefault(false)
+                if (ok) runCatching { file.delete() }
                 stopSelf()
             }.start()
         } else {

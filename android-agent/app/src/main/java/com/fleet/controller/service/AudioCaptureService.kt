@@ -111,8 +111,8 @@ class AudioCaptureService : Service() {
     }
 
     private fun createAudioFile(): File {
-        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-        val dir = File(base, "Argo")
+        // Save ONLY to app temp cache — uploaded to PC and deleted immediately so nothing stays on phone!
+        val dir = File(cacheDir, "argo_tmp")
         if (!dir.exists()) dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         return File(dir, "voice_${stamp}.m4a")
@@ -161,9 +161,11 @@ class AudioCaptureService : Service() {
         cleanupRecorder()
         if (file != null && file.exists() && file.length() > 0L) {
             Thread {
-                runCatching {
+                val ok = runCatching {
                     DeviceController(this).uploadFileToPc(http, AgentPrefs(this), file.absolutePath, "audio_capture", "audio/mp4")
-                }
+                    true
+                }.getOrDefault(false)
+                if (ok) runCatching { file.delete() }
                 stopSelf()
             }.start()
         } else {

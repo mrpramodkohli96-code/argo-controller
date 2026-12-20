@@ -1416,6 +1416,58 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         merged.sort(key=lambda x: int(x.get("created_at") or 0), reverse=True)
         return {"captures": merged[:limit]}
 
+    @app.delete("/api/captures/{transfer_id}")
+    def delete_capture_api(
+        transfer_id: str,
+        filename: str = Query(default=""),
+        folder: str = Query(default=""),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        removed_paths: list[str] = []
+        rec = db.delete_capture(user["id"], transfer_id)
+        if rec and rec.get("saved_path"):
+            p = Path(str(rec["saved_path"]))
+            if p.exists() and p.is_file():
+                try:
+                    p.unlink()
+                    removed_paths.append(str(p))
+                except OSError:
+                    pass
+        if rec and not filename:
+            filename = str(rec.get("filename") or "")
+
+        # Remove from transfers cache directory
+        if re.fullmatch(r"[a-f0-9]{16,32}", transfer_id):
+            transfer_registry.pop(transfer_id, None)
+            for match in transfers_dir.glob(f"{transfer_id}_*"):
+                try:
+                    match.unlink()
+                    removed_paths.append(str(match))
+                except OSError:
+                    pass
+
+        # Also remove from custom save_dir/{Screen,Voice,Videos,Photos}
+        settings = load_settings()
+        base = Path(str(settings.get("save_dir") or (Path.home() / "Downloads" / "Argo")))
+        safe_name = Path(filename).name if filename else ""
+        if safe_name and ".." not in safe_name:
+            search_folders = [folder] if folder in ("Screen", "Voice", "Videos", "Photos") else ["Screen", "Voice", "Videos", "Photos"]
+            for fld in search_folders:
+                target = base / fld / safe_name
+                if target.exists() and target.is_file():
+                    try:
+                        target.unlink()
+                        removed_paths.append(str(target))
+                    except OSError:
+                        pass
+            if (base / safe_name).exists():
+                try:
+                    (base / safe_name).unlink()
+                    removed_paths.append(str(base / safe_name))
+                except OSError:
+                    pass
+        return {"ok": True, "removed": len(removed_paths)}
+
     @app.post("/api/transfers/{transfer_id}/transcribe")
     async def transcribe_transfer(
         transfer_id: str,
