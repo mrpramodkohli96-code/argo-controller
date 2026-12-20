@@ -152,39 +152,49 @@
                 radial-gradient(circle at 75% 78%, rgba(212, 198, 178, 0.25), transparent 50%) !important;
   }
   .hero-bat-ring .ring-prog { stroke: #d46b43 !important; }
-  /* Floating bottom-dock capsule nav matching the reference image */
+  /* Top capsule navigation bar matching the warm-clay reference */
+  .app-shell {
+    grid-template-rows: 68px 1fr !important;
+  }
   .seg-nav {
-    position: fixed !important;
-    bottom: 18px !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
-    z-index: 60 !important;
+    position: relative !important;
+    bottom: auto !important;
+    left: auto !important;
+    transform: none !important;
+    z-index: 2 !important;
+    justify-self: center !important;
     display: inline-flex !important;
     align-items: center !important;
     gap: 2px !important;
-    max-width: calc(100vw - 32px) !important;
-    background: rgba(239, 236, 229, 0.94) !important;
-    backdrop-filter: blur(22px) !important;
-    -webkit-backdrop-filter: blur(22px) !important;
+    max-width: 100% !important;
+    background: var(--surface) !important;
     border: 1px solid var(--border) !important;
     border-radius: 999px !important;
-    padding: 6px 8px !important;
-    box-shadow: 0 14px 36px rgba(48, 43, 33, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.88) !important;
+    padding: 4px 6px !important;
+    box-shadow: 0 4px 16px rgba(48, 43, 33, 0.065), inset 0 1px 0 rgba(255, 255, 255, 0.85) !important;
+    overflow-x: auto !important;
+    scrollbar-width: none !important;
   }
+  .seg-nav::-webkit-scrollbar { display: none; }
   .stage-tab {
     position: relative !important;
     display: inline-flex !important;
     align-items: center !important;
     gap: 6px !important;
-    padding: 9px 14px 12px !important;
+    padding: 8px 12px 11px !important;
     border-radius: 999px !important;
     color: var(--muted) !important;
-    font-size: 12.2px !important;
+    font-size: 12px !important;
     font-weight: 600 !important;
+    outline: none !important;
+  }
+  .stage-tab:focus-visible {
+    outline: none !important;
+    box-shadow: 0 0 0 2px var(--accent-border) !important;
   }
   .stage-tab .dock-ico {
-    width: 15px;
-    height: 15px;
+    width: 14px;
+    height: 14px;
     flex-shrink: 0;
     opacity: 0.78;
     transition: opacity 160ms ease, transform 200ms var(--ease-spring);
@@ -194,32 +204,39 @@
   }
   .stage-tab.active .dock-ico {
     opacity: 1;
-    transform: translateY(-1px);
+    transform: translateY(-0.5px);
   }
   .stage-tab.active::after {
     content: "";
     position: absolute;
-    bottom: 4px;
+    bottom: 3px;
     left: 50%;
     transform: translateX(-50%);
-    width: 5px;
-    height: 5px;
+    width: 4.5px;
+    height: 4.5px;
     border-radius: 50%;
     background: var(--accent);
   }
   .seg-indicator {
     left: 0 !important;
-    top: 6px !important;
-    bottom: 6px !important;
+    top: 4px !important;
+    bottom: 4px !important;
     background: var(--surface-active) !important;
     border-radius: 999px !important;
     box-shadow: var(--seg-active-shadow) !important;
   }
   .main-stage {
-    padding-bottom: 102px !important;
+    padding-bottom: 32px !important;
   }
   .topbar {
-    grid-template-columns: 1fr auto !important;
+    grid-template-columns: auto minmax(0, 1fr) auto !important;
+  }
+  @media (max-width: 1280px) {
+    .stage-tab { padding: 7px 9px 10px !important; font-size: 11.5px !important; gap: 4px !important; }
+  }
+  @media (max-width: 900px) {
+    .topbar { grid-template-columns: 1fr auto !important; }
+    .seg-nav { grid-column: 1 / -1 !important; order: 3 !important; justify-self: start !important; width: 100% !important; }
   }
   .brand-title {
     font-size: 22px !important;
