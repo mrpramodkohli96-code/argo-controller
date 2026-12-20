@@ -2578,9 +2578,13 @@
       $("setting-loc-interval").value = settings.location_interval_sec || 10;
       if ($("setting-save-dir")) $("setting-save-dir").value = settings.save_dir || "";
       if ($("setting-save-subdirs")) $("setting-save-subdirs").checked = settings.save_subdir_by_type !== false;
-      $("settings-effective-url").textContent = settings.effective_url || "--";
+      const effUrl = settings.effective_url || "";
+      const isTsUrl = /^https?:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(effUrl);
+      const urlLbl = $("settings-effective-url-label");
+      if (urlLbl) urlLbl.textContent = isTsUrl ? "Private Mesh URL:" : "Active Public URL:";
+      $("settings-effective-url").textContent = effUrl || "--";
       const t = settings.tunnel || {};
-      $("settings-tunnel-state").textContent = t.public_url ? `Active (${t.mode})` : t.running ? "Connecting..." : (t.error || "Stopped");
+      $("settings-tunnel-state").textContent = isTsUrl ? "Active (Tailscale Private)" : (t.public_url ? `Active (${t.mode})` : t.running ? "Connecting..." : (t.error || "Stopped"));
       const ul = $("settings-local-urls"); ul.replaceChildren();
       for (const u of settings.local_urls || []) {
         const li = document.createElement("li"); li.textContent = u; ul.appendChild(li);
