@@ -946,7 +946,7 @@
   .status-dot.online { background: var(--ok); }
 
   .title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .telemetry-strip { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+  .telemetry-strip { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; width: 100%; flex: 1 1 100%; }
   .metric-chip {
     background: var(--surface-subtle);
     border: 1px solid var(--border);
