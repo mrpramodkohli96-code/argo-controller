@@ -1633,6 +1633,7 @@
     color: var(--text-secondary);
   }
   .preview-audio { width: 100%; margin-top: 8px; }
+  .captures-wide-list { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(460px, 1fr)); gap: 8px; max-height: 360px; }
   /* Draw-Once 3x3 Pattern Lock Pad */
   .pattern-panel {
     display: flex;

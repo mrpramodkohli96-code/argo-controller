@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=23" />
+  <link rel="stylesheet" href="/static/styles.css?v=24" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -444,8 +444,7 @@
                ============================================================ -->
           <section id="tab-screen" class="tab-panel">
             <div class="screen-studio-grid">
-              <div class="stack-col">
-                <div class="card screen-card">
+              <div class="card screen-card">
                 <div class="card-header">
                   <div>
                     <h3>Live Screen Mirror &amp; Remote Touch</h3>
@@ -481,57 +480,6 @@
                   <button type="button" class="nav-key" data-cmd="global_action" data-param-action="notifications">Shade</button>
                   <button type="button" class="nav-key" data-cmd="global_action" data-param-action="quick_settings">Quick</button>
                   <button type="button" class="nav-key nav-key-danger" data-cmd="global_action" data-param-action="power_dialog">Power</button>
-                </div>
-                </div>
-
-                <!-- Shared Preview & Playback Card (fills left column cleanly!) -->
-                <div id="camera-preview-box" class="card camera-preview-box hidden">
-                  <div class="card-header">
-                    <div>
-                      <strong id="camera-preview-title">Latest Capture</strong>
-                      <div id="camera-preview-saved" class="muted small"></div>
-                    </div>
-                    <div class="btn-group">
-                      <button type="button" id="btn-open-save-folder-screen" class="btn btn-secondary btn-sm">Open Folder</button>
-                      <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download</a>
-                    </div>
-                  </div>
-                  <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
-                  <video id="camera-preview-video" controls class="preview-media hidden"></video>
-                  <audio id="camera-preview-audio" controls class="preview-audio hidden"></audio>
-                  <div id="audio-transcript-box" class="transcript-box hidden">
-                    <div class="row-between">
-                      <strong class="small">Voice Transcript / Note</strong>
-                      <button type="button" id="btn-transcribe-audio" class="btn btn-ghost btn-sm">Auto Transcribe</button>
-                    </div>
-                    <textarea id="audio-transcript-text" rows="2" placeholder="Click Auto Transcribe (Whisper) or type a searchable note for this recording..."></textarea>
-                    <button type="button" id="btn-save-transcript" class="btn btn-secondary btn-sm">Save Note</button>
-                  </div>
-                </div>
-
-                <!-- Recent Recordings & Captures right under Screen Mirror (balances both columns!) -->
-                <div class="card">
-                  <div class="card-header">
-                    <div>
-                      <h3>Recent Recordings &amp; Captures</h3>
-                      <span class="muted small">Saved on PC only • auto-deleted from phone after upload</span>
-                    </div>
-                    <div class="btn-group">
-                      <button type="button" id="btn-captures-choose-folder" class="btn btn-secondary btn-sm" title="Choose custom PC save folder">Folder…</button>
-                      <button type="button" id="btn-refresh-captures" class="btn btn-ghost btn-sm">↻</button>
-                      <span id="recent-captures-count" class="pill pill-muted">0</span>
-                    </div>
-                  </div>
-                  <div class="inner-segs mb-xs" role="group" aria-label="Filter captures">
-                    <button type="button" class="inner-seg active" data-cap-filter="all">All</button>
-                    <button type="button" class="inner-seg" data-cap-filter="screen_record">Screen</button>
-                    <button type="button" class="inner-seg" data-cap-filter="audio_capture">Voice</button>
-                    <button type="button" class="inner-seg" data-cap-filter="video_capture">Video</button>
-                    <button type="button" class="inner-seg" data-cap-filter="photo_capture">Photo</button>
-                  </div>
-                  <div id="recent-captures-list" class="scroll-list">
-                    <p class="muted small">Photos, videos, voice, and screen recordings appear here for instant playback.</p>
-                  </div>
                 </div>
               </div>
 
@@ -646,6 +594,55 @@
                     <button type="button" id="btn-stop-audio" class="btn btn-danger btn-sm">Stop</button>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            <!-- Full-Width Cinema Player & Recent Recordings (zero empty space, single-line filenames!) -->
+            <div id="camera-preview-box" class="card camera-preview-box mt-sm hidden">
+              <div class="card-header">
+                <div>
+                  <strong id="camera-preview-title">Latest Capture</strong>
+                  <div id="camera-preview-saved" class="muted small"></div>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btn-open-save-folder-screen" class="btn btn-secondary btn-sm">Open Folder</button>
+                  <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download</a>
+                </div>
+              </div>
+              <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
+              <video id="camera-preview-video" controls class="preview-media hidden"></video>
+              <audio id="camera-preview-audio" controls class="preview-audio hidden"></audio>
+              <div id="audio-transcript-box" class="transcript-box hidden">
+                <div class="row-between">
+                  <strong class="small">Voice Transcript / Note</strong>
+                  <button type="button" id="btn-transcribe-audio" class="btn btn-ghost btn-sm">Auto Transcribe</button>
+                </div>
+                <textarea id="audio-transcript-text" rows="2" placeholder="Click Auto Transcribe (Whisper) or type a searchable note for this recording..."></textarea>
+                <button type="button" id="btn-save-transcript" class="btn btn-secondary btn-sm">Save Note</button>
+              </div>
+            </div>
+
+            <div class="card mt-sm">
+              <div class="card-header">
+                <div>
+                  <h3>Recent Recordings &amp; Captures</h3>
+                  <span class="muted small">Saved on PC only • auto-deleted from phone after upload</span>
+                </div>
+                <div class="btn-group">
+                  <div class="inner-segs" role="group" aria-label="Filter captures">
+                    <button type="button" class="inner-seg active" data-cap-filter="all">All</button>
+                    <button type="button" class="inner-seg" data-cap-filter="screen_record">Screen</button>
+                    <button type="button" class="inner-seg" data-cap-filter="audio_capture">Voice</button>
+                    <button type="button" class="inner-seg" data-cap-filter="video_capture">Video</button>
+                    <button type="button" class="inner-seg" data-cap-filter="photo_capture">Photo</button>
+                  </div>
+                  <button type="button" id="btn-captures-choose-folder" class="btn btn-secondary btn-sm" title="Choose custom PC save folder">Folder…</button>
+                  <button type="button" id="btn-refresh-captures" class="btn btn-ghost btn-sm">↻</button>
+                  <span id="recent-captures-count" class="pill pill-muted">0</span>
+                </div>
+              </div>
+              <div id="recent-captures-list" class="scroll-list captures-wide-list">
+                <p class="muted small">Photos, videos, voice, and screen recordings appear here for instant playback.</p>
               </div>
             </div>
           </section>
