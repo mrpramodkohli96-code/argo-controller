@@ -35,8 +35,9 @@ Real-time remote control, live screen mirroring, locked-speaker walkie-talkie, G
 
 Signed with the official **Argo Release Key** (V1 + V2 + V3 APK signature schemes). Because this repository is private, sign in to GitHub in your browser before opening the download links.
 
-| App | File | Package ID | Version | Download |
+| App | File | Package / Runtime | Version | Download |
 | :--- | :--- | :--- | :--- | :--- |
+| **Argo Windows PC App** *(desktop + server)* | `Argo-Windows-v4.0.0.zip` | Windows (Python + `.exe` builder) | `v4.0.0` | [Download ZIP](https://github.com/mrpramodkohli96-code/argo-controller/releases/download/v4.0.0/Argo-Windows-v4.0.0.zip) |
 | **Argo Admin** *(for your phone)* | `Argo-Admin-v4.0.0-signed.apk` | `com.argo.admin` | `v4.0.0` | [Download APK](https://github.com/mrpramodkohli96-code/argo-controller/releases/download/v4.0.0/Argo-Admin-v4.0.0-signed.apk) |
 | **Argo Agent** *(for target phone)* | `Argo-Agent-v4.0.0-signed.apk` | `com.fleet.controller` | `v4.0.0` | [Download APK](https://github.com/mrpramodkohli96-code/argo-controller/releases/download/v4.0.0/Argo-Agent-v4.0.0-signed.apk) |
 | **Checksums** | `SHA256SUMS.txt` | — | `v4.0.0` | [View SHA-256](https://github.com/mrpramodkohli96-code/argo-controller/releases/download/v4.0.0/SHA256SUMS.txt) |
@@ -158,6 +159,12 @@ python desktop_app.py
 ---
 
 ## Building From Source
+
+### Windows Standalone `.exe` (`pc-controller/`)
+```powershell
+.\scripts\build_windows_exe.ps1
+```
+Produces `pc-controller\dist\Argo-Windows-v4.0.0.exe` and its SHA-256 checksum. To build automatically on GitHub Actions, move `scripts/github-build-windows.yml.example` to `.github/workflows/build-windows.yml` and push from a token/machine with `workflow` scope.
 
 ### Android Admin (`android-admin/`)
 ```bash

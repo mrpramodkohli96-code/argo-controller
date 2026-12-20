@@ -16,7 +16,7 @@ from pathlib import Path
 import psutil
 import uvicorn
 
-from app.config import BASE_DIR, get_data_dir, load_settings
+from app.config import BASE_DIR, IS_FROZEN, RESOURCE_DIR, get_data_dir, load_settings
 from app.main import app
 
 
@@ -63,7 +63,7 @@ def _terminate_previous_instance(port: int) -> None:
                 continue
             cmd = " ".join(proc.info.get("cmdline") or [])
             name = (proc.info.get("name") or "").lower()
-            if "python" in name and "desktop_app.py" in cmd:
+            if ("python" in name and "desktop_app.py" in cmd) or (IS_FROZEN and name.startswith("argo") and "windows" in name or (IS_FROZEN and name == Path(sys.executable).name.lower())):
                 candidate_pids.add(pid)
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
@@ -131,14 +131,19 @@ def _toggle_autostart() -> None:
     try:
         import subprocess
 
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        target = str(pythonw if pythonw.exists() else sys.executable)
-        ico = str(BASE_DIR / "app" / "static" / "fleetpulse.ico")
+        if IS_FROZEN:
+            target = str(Path(sys.executable).resolve())
+            args_str = "--tray"
+        else:
+            pythonw = Path(sys.executable).with_name("pythonw.exe")
+            target = str(pythonw if pythonw.exists() else sys.executable)
+            args_str = "desktop_app.py --tray"
+        ico = str(RESOURCE_DIR / "app" / "static" / "fleetpulse.ico")
         ps = (
             f'$ws=New-Object -ComObject WScript.Shell;'
             f'$sc=$ws.CreateShortcut("{lnk}");'
             f'$sc.TargetPath="{target}";'
-            f'$sc.Arguments="desktop_app.py --tray";'
+            f'$sc.Arguments="{args_str}";'
             f'$sc.WorkingDirectory="{BASE_DIR}";'
             f'$sc.IconLocation="{ico}";'
             f'$sc.Save()'
@@ -220,7 +225,7 @@ def main() -> None:
                     import pystray
                     from PIL import Image
 
-                    ico_path = BASE_DIR / "app" / "static" / "fleetpulse.ico"
+                    ico_path = RESOURCE_DIR / "app" / "static" / "fleetpulse.ico"
                     img = Image.open(ico_path) if ico_path.exists() else Image.new("RGBA", (64, 64), (37, 99, 235, 255))
 
                     def on_open(_icon, _item):

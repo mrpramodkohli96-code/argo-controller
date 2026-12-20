@@ -23,13 +23,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .auth import create_token, hash_password, verify_password, verify_token
-from .config import get_data_dir, get_local_ips, load_settings, save_settings
+from .config import RESOURCE_DIR, get_data_dir, get_local_ips, load_settings, save_settings
 from .database import Database
 from .discovery import publish_endpoint
 from .hub import FleetHub
 from .tunnel import TunnelManager
 
-STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR = RESOURCE_DIR / "app" / "static"
 
 
 class RegisterRequest(BaseModel):
