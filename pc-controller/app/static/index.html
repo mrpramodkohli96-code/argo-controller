@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=21" />
+  <link rel="stylesheet" href="/static/styles.css?v=22" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -329,10 +329,16 @@
                 <div class="card">
                   <div class="card-header">
                     <div>
-                      <h3>Unlock Phone (Saved Passcode)</h3>
-                      <span class="muted small">Stored locally per device • redacted from logs</span>
+                      <h3>Unlock Phone (Saved PIN or Pattern)</h3>
+                      <span class="muted small">Save once locally per device • click Unlock Now anytime without redrawing</span>
                     </div>
-                    <span id="passcode-status-pill" class="pill pill-muted">Not Saved</span>
+                    <div class="btn-group">
+                      <div class="inner-segs" role="group" aria-label="Unlock mode">
+                        <button type="button" class="inner-seg active" data-unlock-mode="pin">PIN / Text</button>
+                        <button type="button" class="inner-seg" data-unlock-mode="pattern">Pattern Lock</button>
+                      </div>
+                      <span id="passcode-status-pill" class="pill pill-muted">Not Saved</span>
+                    </div>
                   </div>
                   <form id="passcode-form" class="inline-form wrap-form">
                     <input type="password" id="device-passcode-input" placeholder="Enter PIN or password to save..." autocomplete="off" />
@@ -341,6 +347,18 @@
                     <button type="button" id="btn-clear-passcode" class="btn btn-ghost btn-sm">Clear</button>
                     <button type="button" id="btn-unlock-device" class="btn btn-primary btn-sm">Unlock Now</button>
                   </form>
+                  <div id="pattern-unlock-panel" class="pattern-panel hidden">
+                    <canvas id="pattern-canvas" width="228" height="228" aria-label="Draw 3x3 Unlock Pattern"></canvas>
+                    <div class="pattern-side">
+                      <strong id="pattern-seq-label" class="small tabular">Draw pattern (min 4 dots)</strong>
+                      <p class="muted small">Drag across dots 1–9 once, click <strong>Save Pattern</strong>, then use <strong>Unlock Now</strong> anytime.</p>
+                      <div class="btn-group">
+                        <button type="button" id="btn-pattern-save" class="btn btn-secondary btn-sm">Save Pattern</button>
+                        <button type="button" id="btn-pattern-clear" class="btn btn-ghost btn-sm">Redraw</button>
+                        <button type="button" id="btn-pattern-unlock" class="btn btn-primary btn-sm">Unlock Now</button>
+                      </div>
+                    </div>
+                  </div>
                 </div>
 
                 <div class="dash-two-col">
@@ -1451,6 +1469,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/app.js?v=20"></script>
 </body>
 </html>

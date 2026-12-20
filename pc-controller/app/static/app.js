@@ -3213,6 +3213,158 @@
     else if (k === "f") { e.preventDefault(); switchTab("media"); }
   });
 
+  // ---- Interactive 3x3 Draw-Once Pattern Lock Pad ----
+  let patternSeq = [];
+  let patternDrawing = false;
+  let patternPointer = null;
+
+  document.querySelectorAll("[data-unlock-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.unlockMode;
+      document.querySelectorAll("[data-unlock-mode]").forEach((b) => b.classList.toggle("active", b === btn));
+      $("passcode-form")?.classList.toggle("hidden", mode !== "pin");
+      $("pattern-unlock-panel")?.classList.toggle("hidden", mode !== "pattern");
+      if (mode === "pattern") drawPatternCanvas();
+    });
+  });
+
+  function getPatternDotCenters(canvas) {
+    const w = canvas.width, h = canvas.height;
+    const pts = [];
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        pts.push({ id: r * 3 + c + 1, x: (w / 3) * (c + 0.5), y: (h / 3) * (r + 0.5) });
+      }
+    }
+    return pts;
+  }
+
+  function drawPatternCanvas() {
+    const canvas = $("pattern-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    const dark = document.documentElement.getAttribute("data-theme") === "dark";
+    const dots = getPatternDotCenters(canvas);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Connecting lines
+    if (patternSeq.length > 0) {
+      ctx.strokeStyle = "#d46b43";
+      ctx.lineWidth = 4;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      ctx.beginPath();
+      patternSeq.forEach((id, idx) => {
+        const pt = dots[id - 1];
+        if (idx === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      });
+      if (patternDrawing && patternPointer) {
+        ctx.lineTo(patternPointer.x, patternPointer.y);
+      }
+      ctx.stroke();
+    }
+
+    // 3x3 Dots
+    dots.forEach((d) => {
+      const selIdx = patternSeq.indexOf(d.id);
+      const selected = selIdx >= 0;
+      if (selected) {
+        ctx.fillStyle = "rgba(212, 107, 67, 0.22)";
+        ctx.beginPath(); ctx.arc(d.x, d.y, 18, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = selected ? "#d46b43" : (dark ? "#5c5951" : "#cfc9bc");
+      ctx.beginPath(); ctx.arc(d.x, d.y, selected ? 7.5 : 6, 0, Math.PI * 2); ctx.fill();
+      if (selected) {
+        ctx.fillStyle = "#fff";
+        ctx.font = "700 9px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(selIdx + 1), d.x, d.y);
+      }
+    });
+
+    const lbl = $("pattern-seq-label");
+    if (lbl) {
+      lbl.textContent = patternSeq.length
+        ? `Pattern: ${patternSeq.join(" → ")} (${patternSeq.length} dots)`
+        : "Draw pattern (min 4 dots)";
+    }
+  }
+
+  function pointerToCanvasPos(canvas, e) {
+    const r = canvas.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * canvas.width, y: ((e.clientY - r.top) / r.height) * canvas.height };
+  }
+  function hitPatternDot(canvas, pos) {
+    for (const d of getPatternDotCenters(canvas)) {
+      if (Math.hypot(pos.x - d.x, pos.y - d.y) <= 26) return d.id;
+    }
+    return 0;
+  }
+
+  const patCanvas = $("pattern-canvas");
+  if (patCanvas) {
+    patCanvas.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      patCanvas.setPointerCapture(e.pointerId);
+      patternDrawing = true;
+      patternSeq = [];
+      patternPointer = pointerToCanvasPos(patCanvas, e);
+      const hit = hitPatternDot(patCanvas, patternPointer);
+      if (hit) patternSeq.push(hit);
+      drawPatternCanvas();
+    });
+    patCanvas.addEventListener("pointermove", (e) => {
+      if (!patternDrawing) return;
+      patternPointer = pointerToCanvasPos(patCanvas, e);
+      const hit = hitPatternDot(patCanvas, patternPointer);
+      if (hit && !patternSeq.includes(hit)) patternSeq.push(hit);
+      drawPatternCanvas();
+    });
+    const endDraw = () => { patternDrawing = false; patternPointer = null; drawPatternCanvas(); };
+    patCanvas.addEventListener("pointerup", endDraw);
+    patCanvas.addEventListener("pointercancel", endDraw);
+    drawPatternCanvas();
+  }
+
+  if ($("btn-pattern-clear")) {
+    $("btn-pattern-clear").addEventListener("click", () => {
+      patternSeq = []; patternDrawing = false; patternPointer = null; drawPatternCanvas();
+    });
+  }
+  if ($("btn-pattern-save")) {
+    $("btn-pattern-save").addEventListener("click", async () => {
+      if (!state.selectedId) return showToast("Select a device first");
+      if (patternSeq.length < 4) return showToast("Connect at least 4 dots to save pattern");
+      const code = `pattern:${patternSeq.join("-")}`;
+      try {
+        await api(`/api/devices/${encodeURIComponent(state.selectedId)}/passcode`, {
+          method: "PUT",
+          body: JSON.stringify({ passcode: code }),
+        });
+        const dev = state.devices.find((d) => d.id === state.selectedId);
+        if (dev) dev.has_passcode = true;
+        const pill = $("passcode-status-pill");
+        if (pill) { pill.textContent = "Saved (Pattern)"; pill.className = "pill pill-online"; }
+        showToast("Pattern saved locally — click Unlock Now anytime!");
+      } catch (e) { showToast(e.message); }
+    });
+  }
+  if ($("btn-pattern-unlock")) {
+    $("btn-pattern-unlock").addEventListener("click", async () => {
+      if (!state.selectedId) return showToast("Select a device first");
+      try {
+        const body = patternSeq.length >= 4 ? { passcode: `pattern:${patternSeq.join("-")}` } : {};
+        const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/unlock`, {
+          method: "POST",
+          body: JSON.stringify(body),
+        });
+        showToast(r.detail || "Pattern unlock sent");
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
   // Load persistent Argo v4.0 data shortly after initial session boot
   setTimeout(() => {
     loadPersistentCaptures();

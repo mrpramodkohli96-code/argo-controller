@@ -132,10 +132,71 @@ class RemoteAccessibilityService : AccessibilityService() {
         return walk(root)
     }
 
+    private fun findPatternBounds(node: AccessibilityNodeInfo?): android.graphics.Rect? {
+        if (node == null) return null
+        val cls = node.className?.toString().orEmpty().lowercase()
+        val vid = node.viewIdResourceName?.lowercase().orEmpty()
+        if (cls.contains("pattern") || vid.contains("lockpattern") || vid.contains("patternview")) {
+            val r = android.graphics.Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() > 200 && r.height() > 200) return r
+        }
+        for (i in 0 until node.childCount) {
+            val found = findPatternBounds(node.getChild(i))
+            if (found != null) return found
+        }
+        return null
+    }
+
+    private fun drawPatternUnlock(patternStr: String): Boolean {
+        val rawDots = patternStr.removePrefix("pattern:")
+            .split("-", ",", " ")
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 1..9 }
+        if (rawDots.size < 4) return false
+
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val bounds = findPatternBounds(rootInActiveWindow)
+        fun dotPt(dot: Int): Pair<Float, Float> {
+            val row = (dot - 1) / 3
+            val col = (dot - 1) % 3
+            return if (bounds != null) {
+                val cellW = bounds.width() / 3f
+                val cellH = bounds.height() / 3f
+                Pair(bounds.left + cellW * (col + 0.5f), bounds.top + cellH * (row + 0.5f))
+            } else {
+                val colRatios = floatArrayOf(0.22f, 0.50f, 0.78f)
+                val rowRatios = floatArrayOf(0.57f, 0.69f, 0.81f)
+                Pair(w * colRatios[col], h * rowRatios[row])
+            }
+        }
+        val path = Path()
+        val first = dotPt(rawDots[0])
+        path.moveTo(first.first, first.second)
+        for (i in 1 until rawDots.size) {
+            val p = dotPt(rawDots[i])
+            path.lineTo(p.first, p.second)
+        }
+        val duration = (rawDots.size * 150L).coerceIn(450L, 1800L)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, duration)
+        val gesture = GestureDescription.Builder().addStroke(stroke).build()
+        val ok = dispatchGesture(gesture, null, null)
+        Thread.sleep(duration + 500L)
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        return ok
+    }
+
     fun unlockWithPasscode(passcode: String): Boolean {
         if (passcode.isBlank()) return false
         swipe(0.5, 0.88, 0.5, 0.22, 260L)
         Thread.sleep(650L)
+
+        // 0) Saved 3x3 Pattern Lock (e.g. "pattern:1-4-7-8-9")
+        if (passcode.startsWith("pattern:")) {
+            return drawPatternUnlock(passcode)
+        }
 
         // 1) Direct password input box (for alphanumeric / password locks)
         if (inputText(passcode)) {

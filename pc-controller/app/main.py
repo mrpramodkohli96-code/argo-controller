@@ -667,12 +667,45 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                         break
 
         if adb_exe and adb_serial:
-            # Wake screen, dismiss non-secure keyguard, swipe up, enter passcode & confirm
+            # Wake screen, dismiss non-secure keyguard, swipe up to reveal lock input
             await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_WAKEUP"])
             await asyncio.sleep(0.35)
             await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "wm", "dismiss-keyguard"])
-            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "swipe", "540", "1950", "540", "520", "240"])
-            await asyncio.sleep(0.45)
+            rc_sz, out_sz = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "wm", "size"])
+            sw, sh = 1080, 2400
+            m_sz = re.search(r"(\d+)\s*x\s*(\d+)", out_sz or "")
+            if rc_sz == 0 and m_sz:
+                sw, sh = int(m_sz.group(1)), int(m_sz.group(2))
+            await asyncio.to_thread(
+                _run_adb, adb_exe,
+                ["-s", adb_serial, "shell", "input", "swipe", str(sw // 2), str(int(sh * 0.82)), str(sw // 2), str(int(sh * 0.22)), "240"],
+            )
+            await asyncio.sleep(0.5)
+
+            if passcode.startswith("pattern:"):
+                dots = [int(x) for x in re.findall(r"[1-9]", passcode.split(":", 1)[1])]
+                if len(dots) < 4:
+                    raise HTTPException(status_code=400, detail="Pattern must connect at least 4 dots")
+                col_r = (0.22, 0.50, 0.78)
+                row_r = (0.57, 0.69, 0.81)
+                pts = [(int(sw * col_r[(d - 1) % 3]), int(sh * row_r[(d - 1) // 3])) for d in dots]
+                # Single continuous DOWN -> interpolated MOVE -> UP shell gesture
+                cmds = [f"input motionevent DOWN {pts[0][0]} {pts[0][1]}"]
+                for i in range(1, len(pts)):
+                    x0, y0 = pts[i - 1]
+                    x1, y1 = pts[i]
+                    for step in (0.33, 0.66, 1.0):
+                        mx = int(x0 + (x1 - x0) * step)
+                        my = int(y0 + (y1 - y0) * step)
+                        cmds.append(f"input motionevent MOVE {mx} {my}")
+                cmds.append(f"input motionevent UP {pts[-1][0]} {pts[-1][1]}")
+                script = "; ".join(cmds)
+                rc, msg = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", script], 12.0)
+                await asyncio.sleep(0.65)
+                await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "keyevent", "KEYCODE_HOME"])
+                db.add_audit_log(user["id"], device_id, "unlock", {"pattern": "***", "via": "adb"}, "ok" if rc == 0 else "failed")
+                return {"ok": rc == 0, "via": "adb", "adb_serial": adb_serial, "detail": msg or "Pattern unlocked & opened Home screen via ADB"}
+
             safe_text = passcode.replace(" ", "%s")
             await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "input", "text", safe_text])
             await asyncio.sleep(0.15)
