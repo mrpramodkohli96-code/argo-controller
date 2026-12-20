@@ -441,15 +441,21 @@
                 <div class="card">
                   <div class="card-header">
                     <div>
-                      <h3>Stream Controls &amp; Quality</h3>
-                      <span class="muted small">Adjust frame rate, wake, lock, or send quick actions</span>
+                      <h3>Screen Recorder</h3>
+                      <span class="muted small">Record the phone screen with optional timer or no limit</span>
                     </div>
-                    <span id="stream-fps-pill" class="pill pill-accent">8 fps</span>
+                    <span id="screen-record-status" class="pill pill-muted">Idle</span>
                   </div>
-                  <div class="btn-group">
-                    <button type="button" class="btn btn-secondary btn-sm" data-stream-preset="eco">Battery (4 fps)</button>
-                    <button type="button" class="btn btn-primary btn-sm" data-stream-preset="balanced">Balanced (8 fps)</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-stream-preset="smooth">Smooth (15 fps)</button>
+                  <div class="inline-form wrap-form">
+                    <select id="screen-record-duration" aria-label="Screen Record Duration">
+                      <option value="0" selected>No Limit (until Stop)</option>
+                      <option value="15">15s</option>
+                      <option value="30">30s</option>
+                      <option value="60">60s</option>
+                      <option value="180">3 min</option>
+                    </select>
+                    <button type="button" id="btn-record-screen" class="btn btn-primary btn-sm">Record Screen</button>
+                    <button type="button" id="btn-stop-screen" class="btn btn-danger btn-sm">Stop</button>
                   </div>
                   <div class="action-grid mt-xs">
                     <button type="button" class="btn btn-secondary" data-cmd="lock">Lock Screen</button>
@@ -461,33 +467,43 @@
                   </div>
                 </div>
 
-                <!-- Remote Camera moved into Screen Tab! -->
+                <!-- Separate Remote Photo Option -->
                 <div class="card">
                   <div class="card-header">
                     <div>
-                      <h3>Remote Camera</h3>
-                      <span class="muted small">Capture back/front photos or record video clips</span>
+                      <h3>Remote Photo</h3>
+                      <span class="muted small">Capture instant still photos from back or front camera</span>
                     </div>
                   </div>
-                  <div class="camera-bar">
-                    <div class="btn-group">
-                      <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Back Photo</button>
-                      <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Photo</button>
+                  <div class="btn-group">
+                    <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Back Photo</button>
+                    <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Photo</button>
+                  </div>
+                </div>
+
+                <!-- Separate Remote Video Option (with No Limit timing) -->
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Remote Video</h3>
+                      <span class="muted small">Record video clips with a timer or no limit until Stop</span>
                     </div>
-                    <div class="btn-group">
-                      <select id="video-camera-select" aria-label="Video Camera">
-                        <option value="back">Back Camera</option>
-                        <option value="front">Front Camera</option>
-                      </select>
-                      <select id="video-duration-select" aria-label="Video Duration">
-                        <option value="5">5s</option>
-                        <option value="10" selected>10s</option>
-                        <option value="20">20s</option>
-                        <option value="30">30s</option>
-                      </select>
-                      <button type="button" id="btn-record-video" class="btn btn-primary btn-sm">Record</button>
-                      <button type="button" id="btn-stop-video" class="btn btn-danger btn-sm">Stop</button>
-                    </div>
+                  </div>
+                  <div class="inline-form wrap-form">
+                    <select id="video-camera-select" aria-label="Video Camera">
+                      <option value="back">Back Camera</option>
+                      <option value="front">Front Camera</option>
+                    </select>
+                    <select id="video-duration-select" aria-label="Video Duration">
+                      <option value="0" selected>No Limit (until Stop)</option>
+                      <option value="5">5s</option>
+                      <option value="10">10s</option>
+                      <option value="20">20s</option>
+                      <option value="30">30s</option>
+                      <option value="60">60s</option>
+                    </select>
+                    <button type="button" id="btn-record-video" class="btn btn-primary btn-sm">Record Video</button>
+                    <button type="button" id="btn-stop-video" class="btn btn-danger btn-sm">Stop</button>
                   </div>
                   <div id="camera-preview-box" class="camera-preview-box hidden mt-xs">
                     <div class="card-header">
@@ -496,6 +512,28 @@
                     </div>
                     <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
                     <video id="camera-preview-video" controls class="preview-media hidden"></video>
+                  </div>
+                </div>
+
+                <!-- Voice Recorder -->
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Voice Recorder</h3>
+                      <span class="muted small">Record audio from phone microphone with timer or no limit</span>
+                    </div>
+                    <span id="voice-record-status" class="pill pill-muted">Idle</span>
+                  </div>
+                  <div class="inline-form wrap-form">
+                    <select id="audio-duration-select" aria-label="Voice Record Duration">
+                      <option value="0" selected>No Limit (until Stop)</option>
+                      <option value="10">10s</option>
+                      <option value="30">30s</option>
+                      <option value="60">60s</option>
+                      <option value="180">3 min</option>
+                    </select>
+                    <button type="button" id="btn-record-audio" class="btn btn-primary btn-sm">Record Voice</button>
+                    <button type="button" id="btn-stop-audio" class="btn btn-danger btn-sm">Stop</button>
                   </div>
                 </div>
               </div>
@@ -1179,6 +1217,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

@@ -1482,12 +1482,48 @@
   $("btn-photo-back").addEventListener("click", () => sendCommand("capture_photo", { camera: "back" }));
   $("btn-photo-front").addEventListener("click", () => sendCommand("capture_photo", { camera: "front" }));
   $("btn-record-video").addEventListener("click", () => {
+    const dur = Number($("video-duration-select").value || 0);
     sendCommand("record_video", {
       camera: $("video-camera-select").value,
-      duration_sec: Number($("video-duration-select").value || 10),
+      duration_sec: dur,
     });
+    showToast(dur === 0 ? "Recording video (no limit)…" : `Recording ${dur}s video…`);
   });
   $("btn-stop-video").addEventListener("click", () => sendCommand("stop_video"));
+  if ($("btn-record-screen")) {
+    $("btn-record-screen").addEventListener("click", () => {
+      const dur = Number($("screen-record-duration")?.value || 0);
+      sendCommand("record_screen", { duration_sec: dur });
+      const st = $("screen-record-status");
+      if (st) { st.textContent = "Recording"; st.className = "pill pill-connecting"; }
+      showToast(dur === 0 ? "Screen recording started (no limit)…" : `Recording screen (${dur}s)…`);
+    });
+  }
+  if ($("btn-stop-screen")) {
+    $("btn-stop-screen").addEventListener("click", () => {
+      sendCommand("stop_screen_record");
+      const st = $("screen-record-status");
+      if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
+      showToast("Screen recording stopped");
+    });
+  }
+  if ($("btn-record-audio")) {
+    $("btn-record-audio").addEventListener("click", () => {
+      const dur = Number($("audio-duration-select")?.value || 0);
+      sendCommand("record_audio", { duration_sec: dur });
+      const st = $("voice-record-status");
+      if (st) { st.textContent = "Recording"; st.className = "pill pill-connecting"; }
+      showToast(dur === 0 ? "Voice recording started (no limit)…" : `Recording voice (${dur}s)…`);
+    });
+  }
+  if ($("btn-stop-audio")) {
+    $("btn-stop-audio").addEventListener("click", () => {
+      sendCommand("stop_audio");
+      const st = $("voice-record-status");
+      if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
+      showToast("Voice recording stopped");
+    });
+  }
   $("btn-load-media").addEventListener("click", () => sendCommand("list_media", { kind: $("media-kind-select").value, limit: 120 }));
   $("media-kind-select").addEventListener("change", () => sendCommand("list_media", { kind: $("media-kind-select").value, limit: 120 }));
   $("media-search").addEventListener("input", renderMediaGrid);
