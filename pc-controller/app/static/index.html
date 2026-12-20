@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=27" />
+  <link rel="stylesheet" href="/static/styles.css?v=29" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -209,7 +209,8 @@
                ============================================================ -->
           <section id="tab-control" class="tab-panel active">
             <div class="dashboard-grid">
-              <!-- Left: Live Animated Mobile Device Showcase -->
+              <!-- Left: Live Animated Mobile Device Showcase + Quick Walkie-Talkie -->
+              <div class="dashboard-left">
               <div class="card animated-phone-card">
                 <div class="card-header">
                   <div>
@@ -258,6 +259,37 @@
                   <button type="button" class="btn btn-secondary btn-sm hero-quick-btn" id="btn-hero-location"><span>Location</span><span class="chev-dot">›</span></button>
                   <button type="button" class="btn btn-secondary btn-sm hero-quick-btn" id="btn-hero-torch"><span>Torch</span></button>
                 </div>
+              </div>
+
+              <!-- Live Walkie-Talkie (Ten-Ten style instant speaker voice) -->
+              <div class="card ptt-card">
+                <div class="card-header">
+                  <div>
+                    <h3>Live Walkie-Talkie</h3>
+                    <span class="muted small">Instant voice via phone speaker</span>
+                  </div>
+                  <span id="dash-ptt-status-pill" data-ptt-status class="pill pill-muted">Ready</span>
+                </div>
+                <div data-ptt-rx class="ptt-rx-banner hidden"></div>
+                <div class="ptt-switches">
+                  <label class="ptt-chip-toggle">
+                    <span>Speaker</span>
+                    <input type="checkbox" class="ios-switch" id="dash-ptt-loud-toggle" data-ptt-loud checked />
+                  </label>
+                  <label class="ptt-chip-toggle">
+                    <span>All</span>
+                    <input type="checkbox" class="ios-switch" id="dash-ptt-all-toggle" data-ptt-all />
+                  </label>
+                </div>
+                <div class="ptt-actions">
+                  <button type="button" id="btn-dash-ptt-hold" data-ptt-hold class="btn btn-primary ptt-hold-btn">
+                    <span class="ptt-mic-dot" aria-hidden="true"></span>
+                    <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                    <span data-ptt-hold-label>Hold to Talk</span>
+                  </button>
+                  <button type="button" id="btn-dash-ptt-lock" data-ptt-lock class="btn btn-secondary btn-sm">Hands-Free</button>
+                </div>
+              </div>
               </div>
 
               <!-- Right: Mobile Info & Specs + Passcode Unlock + Controls + Apps -->
@@ -485,6 +517,36 @@
               </div>
 
               <div class="stack-col">
+                <!-- Live Walkie-Talkie (Ten-Ten style instant speaker voice) -->
+                <div class="card ptt-card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Live Walkie-Talkie</h3>
+                      <span class="muted small">No ringing or dialing • voice plays live through phone speaker even when locked</span>
+                    </div>
+                    <span id="ptt-status-pill" data-ptt-status class="pill pill-muted">Ready</span>
+                  </div>
+                  <div data-ptt-rx class="ptt-rx-banner hidden"></div>
+                  <div class="ptt-switches">
+                    <label class="ptt-chip-toggle">
+                      <span>Loud Speaker</span>
+                      <input type="checkbox" class="ios-switch" id="ptt-loud-toggle" data-ptt-loud checked />
+                    </label>
+                    <label class="ptt-chip-toggle">
+                      <span>All Phones</span>
+                      <input type="checkbox" class="ios-switch" id="ptt-all-toggle" data-ptt-all />
+                    </label>
+                  </div>
+                  <div class="ptt-actions">
+                    <button type="button" id="btn-ptt-hold" data-ptt-hold class="btn btn-primary ptt-hold-btn">
+                      <span class="ptt-mic-dot" aria-hidden="true"></span>
+                      <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+                      <span data-ptt-hold-label>Hold to Talk</span>
+                    </button>
+                    <button type="button" id="btn-ptt-lock" data-ptt-lock class="btn btn-secondary btn-sm">Hands-Free</button>
+                  </div>
+                </div>
+
                 <div class="card">
                   <div class="card-header">
                     <div>
@@ -593,31 +655,6 @@
                     </select>
                     <button type="button" id="btn-record-audio" class="btn btn-primary btn-sm">Record Voice</button>
                     <button type="button" id="btn-stop-audio" class="btn btn-danger btn-sm">Stop</button>
-                  </div>
-                </div>
-
-                <!-- Live Walkie-Talkie (Ten-Ten style instant speaker voice) -->
-                <div class="card">
-                  <div class="card-header">
-                    <div>
-                      <h3>Live Walkie-Talkie</h3>
-                      <span class="muted small">No ringing or dialing • voice plays live through phone speaker even when locked</span>
-                    </div>
-                    <span id="ptt-status-pill" class="pill pill-muted">Ready</span>
-                  </div>
-                  <div class="inline-form wrap-form">
-                    <label class="side-toggle-row" style="gap:8px">
-                      <span class="small">Loud Speaker</span>
-                      <input type="checkbox" class="ios-switch" id="ptt-loud-toggle" checked />
-                    </label>
-                    <label class="side-toggle-row" style="gap:8px">
-                      <span class="small">All Phones</span>
-                      <input type="checkbox" class="ios-switch" id="ptt-all-toggle" />
-                    </label>
-                  </div>
-                  <div class="inline-form wrap-form mt-xs">
-                    <button type="button" id="btn-ptt-hold" class="btn btn-primary" style="flex:1">Hold to Talk</button>
-                    <button type="button" id="btn-ptt-lock" class="btn btn-secondary btn-sm">Hands-Free</button>
                   </div>
                 </div>
               </div>
@@ -1589,6 +1626,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/app.js?v=29"></script>
 </body>
 </html>

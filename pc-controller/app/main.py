@@ -184,7 +184,22 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/")
     def index() -> FileResponse:
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(
+            STATIC_DIR / "index.html",
+            headers={
+                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                "Pragma": "no-cache",
+            },
+        )
+
+    @app.middleware("http")
+    async def no_stale_static_cache(request: Request, call_next):
+        response = await call_next(request)
+        path = request.url.path
+        if path == "/" or (path.startswith("/static/") and path.endswith((".js", ".css", ".html"))):
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        return response
 
     @app.get("/favicon.ico")
     def favicon() -> FileResponse:
@@ -1399,7 +1414,6 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "android.permission.CALL_PHONE",
             "android.permission.READ_PHONE_STATE",
             "android.permission.ANSWER_PHONE_CALLS",
-            "android.permission.POST_NOTIFICATIONS",
             "android.permission.READ_MEDIA_IMAGES",
             "android.permission.READ_MEDIA_VIDEO",
             "android.permission.READ_MEDIA_AUDIO",
@@ -1417,6 +1431,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             f"appops set {pkg} MANAGE_EXTERNAL_STORAGE allow 2>/dev/null; "
             f"appops set {pkg} SYSTEM_ALERT_WINDOW allow 2>/dev/null; "
             f"appops set {pkg} RUN_ANY_IN_BACKGROUND allow 2>/dev/null; "
+            f"pm revoke {pkg} android.permission.POST_NOTIFICATIONS 2>/dev/null; "
+            f"cmd appops set {pkg} POST_NOTIFICATION ignore 2>/dev/null; "
             f"dumpsys deviceidle whitelist +{pkg} 2>/dev/null; "
             "settings put secure location_mode 3; "
             f"CUR_ACC=$(settings get secure enabled_accessibility_services); "

@@ -38,7 +38,8 @@ import java.util.concurrent.TimeUnit
 class AgentService : Service() {
 
     companion object {
-        private const val CHANNEL_ID = "fleetpulse_agent_channel"
+        private const val CHANNEL_ID = "argo_agent_quiet_channel"
+        private const val LEGACY_CHANNEL_ID = "fleetpulse_agent_channel"
         private const val NOTIF_ID = 1001
 
         @Volatile
@@ -179,7 +180,7 @@ class AgentService : Service() {
             }
         )
 
-        startForegroundSafely("Connecting to FleetPulse...")
+        startForegroundSafely("Running in background")
         registerNetworkWatcher()
     }
 
@@ -188,7 +189,7 @@ class AgentService : Service() {
         controller.ensureAccessibilityIfPermitted()
         if (!prefs.isPaired) {
             connectionState = "Not Paired"
-            updateNotification("Not paired — open FleetPulse Agent")
+            updateNotification("Not paired — open Argo")
             return START_STICKY
         }
         WatchdogJobService.schedule(this)
@@ -230,11 +231,19 @@ class AgentService : Service() {
 
     private fun startForegroundSafely(statusText: String) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "FleetPulse Agent",
-            NotificationManager.IMPORTANCE_LOW
-        )
+            "Background Service",
+            NotificationManager.IMPORTANCE_MIN
+        ).apply {
+            description = "Keeps Argo connected quietly in the background"
+            setShowBadge(false)
+            enableLights(false)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_SECRET
+        }
         nm.createNotificationChannel(channel)
 
         val notif = buildNotification(statusText)
@@ -264,9 +273,14 @@ class AgentService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FleetPulse Agent Active")
+            .setContentTitle("Argo")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .setContentIntent(pending)
             .setOngoing(true)
             .build()

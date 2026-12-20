@@ -2944,6 +2944,7 @@
   // Option 2: Global Ctrl+K Command Palette
   const PALETTE_ACTIONS = [
     { label: "Dashboard & Diagnostics", hint: "Tab", run: () => switchTab("control") },
+    { label: "Live Walkie-Talkie (Push-to-Talk)", hint: "PTT", run: () => { switchTab("screen"); const el = $("btn-ptt-hold"); if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.focus(); } } },
     { label: "Screen Mirror, Camera & Recorders", hint: "Tab", run: () => switchTab("screen") },
     { label: "Live GPS Location & Geofences", hint: "Alt+G", run: () => switchTab("location") },
     { label: "Photos, Videos & All Files", hint: "Alt+F", run: () => switchTab("media") },
@@ -3650,6 +3651,7 @@
   const ptt = {
     active: false,
     locked: false,
+    starting: false,
     sessionId: "",
     stream: null,
     ctx: null,
@@ -3658,6 +3660,42 @@
     playCtx: null,
     nextPlayTime: 0,
   };
+
+  function pttAllEls(sel) { return Array.from(document.querySelectorAll(sel)); }
+  function pttIsAllMode() { return Boolean(document.querySelector("[data-ptt-all]")?.checked); }
+  function pttIsLoudMode() {
+    const el = document.querySelector("[data-ptt-loud]");
+    return el ? Boolean(el.checked) : true;
+  }
+  function setPttStatus(text, cls = "pill pill-muted") {
+    pttAllEls("[data-ptt-status]").forEach((el) => { el.textContent = text; el.className = cls; });
+  }
+  function setPttRxBanner(text) {
+    pttAllEls("[data-ptt-rx]").forEach((el) => {
+      if (text) { el.textContent = text; el.classList.remove("hidden"); }
+      else { el.textContent = ""; el.classList.add("hidden"); }
+    });
+  }
+  function syncPttButtons() {
+    pttAllEls("[data-ptt-hold]").forEach((btn) => {
+      btn.classList.toggle("is-live", ptt.active);
+      btn.style.setProperty("--ptt-level", "0");
+      const lbl = btn.querySelector("[data-ptt-hold-label]");
+      if (lbl) lbl.textContent = ptt.active ? (ptt.locked ? "LIVE — Tap Stop" : "LIVE — Release") : "Hold to Talk";
+    });
+    pttAllEls("[data-ptt-lock]").forEach((btn) => {
+      btn.textContent = ptt.active && ptt.locked ? "Stop Live" : "Hands-Free";
+      btn.className = ptt.active && ptt.locked ? "btn btn-danger btn-sm" : "btn btn-secondary btn-sm";
+    });
+  }
+
+  // Keep Dashboard & Screen Walkie-Talkie toggles in sync
+  pttAllEls("[data-ptt-loud]").forEach((inp) => {
+    inp.addEventListener("change", () => pttAllEls("[data-ptt-loud]").forEach((o) => { o.checked = inp.checked; }));
+  });
+  pttAllEls("[data-ptt-all]").forEach((inp) => {
+    inp.addEventListener("change", () => pttAllEls("[data-ptt-all]").forEach((o) => { o.checked = inp.checked; }));
+  });
 
   function floatTo16kPcmBase64(input, inRate, outRate = 16000) {
     const ratio = inRate / outRate;
@@ -3676,10 +3714,11 @@
   }
 
   function handleIncomingPtt(msg) {
-    const pill = $("ptt-status-pill");
     if (msg.type === "ptt_start") {
-      if (pill) { pill.textContent = `Receiving: ${msg.from_name || "Phone"}`; pill.className = "pill pill-online"; }
-      showToast(`Live Walkie-Talkie from ${msg.from_name || "Phone"}`);
+      const who = msg.from_name || "Phone";
+      setPttStatus(`RX: ${who}`, "pill pill-online");
+      setPttRxBanner(`Incoming live voice from ${who}…`);
+      showToast(`Live Walkie-Talkie from ${who}`);
       try {
         if (!ptt.playCtx) ptt.playCtx = new (window.AudioContext || window.webkitAudioContext)();
         if (ptt.playCtx.state === "suspended") ptt.playCtx.resume();
@@ -3709,19 +3748,28 @@
         ptt.nextPlayTime = when + ab.duration;
       } catch {}
     } else if (msg.type === "ptt_stop") {
-      if (pill && !ptt.active) { pill.textContent = "Ready"; pill.className = "pill pill-muted"; }
+      setPttRxBanner("");
+      if (!ptt.active) setPttStatus("Ready", "pill pill-muted");
     }
   }
 
-  async function startPttTalk() {
-    if (ptt.active) return;
-    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) return showToast("WebSocket offline");
-    const allMode = Boolean($("ptt-all-toggle")?.checked);
+  async function startPttTalk(lockMode = false) {
+    if (ptt.active || ptt.starting) return false;
+    if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+      showToast("WebSocket offline");
+      return false;
+    }
+    const allMode = pttIsAllMode();
     const targetId = allMode ? "all" : state.selectedId;
-    if (!targetId) return showToast("Select a device or enable All Phones");
+    if (!targetId) {
+      showToast("Select a device or enable All Phones");
+      return false;
+    }
+    ptt.starting = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
       const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === "suspended") await ctx.resume();
       const source = ctx.createMediaStreamSource(stream);
       const proc = ctx.createScriptProcessor(4096, 1, 1);
       ptt.stream = stream;
@@ -3729,6 +3777,7 @@
       ptt.source = source;
       ptt.proc = proc;
       ptt.active = true;
+      ptt.locked = Boolean(lockMode);
       ptt.sessionId = `pc_${Date.now()}`;
 
       state.ws.send(JSON.stringify({
@@ -3737,13 +3786,18 @@
         broadcast: allMode,
         session_id: ptt.sessionId,
         sample_rate: 16000,
-        loud: Boolean($("ptt-loud-toggle")?.checked),
+        loud: pttIsLoudMode(),
         from_name: (state.user && state.user.name) || "PC Admin",
       }));
 
       proc.onaudioprocess = (e) => {
         if (!ptt.active || !state.ws || state.ws.readyState !== WebSocket.OPEN) return;
-        const pcm = floatTo16kPcmBase64(e.inputBuffer.getChannelData(0), ctx.sampleRate, 16000);
+        const ch = e.inputBuffer.getChannelData(0);
+        let sum = 0;
+        for (let i = 0; i < ch.length; i += 16) sum += ch[i] * ch[i];
+        const level = Math.min(1, Math.sqrt(sum / Math.max(1, ch.length / 16)) * 5);
+        pttAllEls("[data-ptt-hold].is-live").forEach((b) => b.style.setProperty("--ptt-level", level.toFixed(2)));
+        const pcm = floatTo16kPcmBase64(ch, ctx.sampleRate, 16000);
         state.ws.send(JSON.stringify({
           type: "ptt_audio",
           device_id: targetId,
@@ -3755,18 +3809,26 @@
       };
       source.connect(proc);
       proc.connect(ctx.destination);
-      const pill = $("ptt-status-pill");
-      if (pill) { pill.textContent = allMode ? "Talking (ALL)" : "Talking Live"; pill.className = "pill pill-online"; }
-      const holdBtn = $("btn-ptt-hold");
-      if (holdBtn) { holdBtn.textContent = "LIVE — Release to Stop"; holdBtn.className = "btn btn-danger"; }
+      setPttStatus(allMode ? "LIVE (ALL)" : "LIVE", "pill pill-online");
+      syncPttButtons();
+      return true;
     } catch (err) {
+      ptt.locked = false;
+      syncPttButtons();
       showToast(`Mic error: ${err.message}`);
+      return false;
+    } finally {
+      ptt.starting = false;
     }
   }
 
   function stopPttTalk() {
-    if (!ptt.active) return;
-    const allMode = Boolean($("ptt-all-toggle")?.checked);
+    if (!ptt.active) {
+      ptt.locked = false;
+      syncPttButtons();
+      return;
+    }
+    const allMode = pttIsAllMode();
     const targetId = allMode ? "all" : state.selectedId;
     ptt.active = false;
     ptt.locked = false;
@@ -3778,33 +3840,27 @@
     if (state.ws && state.ws.readyState === WebSocket.OPEN) {
       state.ws.send(JSON.stringify({ type: "ptt_stop", device_id: targetId, broadcast: allMode, session_id: ptt.sessionId }));
     }
-    const pill = $("ptt-status-pill");
-    if (pill) { pill.textContent = "Ready"; pill.className = "pill pill-muted"; }
-    const holdBtn = $("btn-ptt-hold");
-    if (holdBtn) { holdBtn.textContent = "Hold to Talk"; holdBtn.className = "btn btn-primary"; }
-    const lockBtn = $("btn-ptt-lock");
-    if (lockBtn) lockBtn.textContent = "Hands-Free";
+    setPttStatus("Ready", "pill pill-muted");
+    syncPttButtons();
   }
 
-  const pttHoldBtn = $("btn-ptt-hold");
-  if (pttHoldBtn) {
-    pttHoldBtn.addEventListener("pointerdown", (e) => { e.preventDefault(); startPttTalk(); });
-    ["pointerup", "pointercancel", "pointerleave"].forEach((ev) => {
-      pttHoldBtn.addEventListener(ev, () => { if (!ptt.locked) stopPttTalk(); });
+  pttAllEls("[data-ptt-hold]").forEach((holdBtn) => {
+    holdBtn.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      if (ptt.active && ptt.locked) { stopPttTalk(); return; }
+      try { holdBtn.setPointerCapture(e.pointerId); } catch {}
+      startPttTalk(false);
     });
-  }
-  const pttLockBtn = $("btn-ptt-lock");
-  if (pttLockBtn) {
-    pttLockBtn.addEventListener("click", () => {
-      if (ptt.active && ptt.locked) {
-        stopPttTalk();
-      } else {
-        ptt.locked = true;
-        pttLockBtn.textContent = "Stop Live";
-        if (!ptt.active) startPttTalk();
-      }
+    ["pointerup", "pointercancel", "lostpointercapture"].forEach((ev) => {
+      holdBtn.addEventListener(ev, () => { if (!ptt.locked) stopPttTalk(); });
     });
-  }
+  });
+  pttAllEls("[data-ptt-lock]").forEach((lockBtn) => {
+    lockBtn.addEventListener("click", () => {
+      if (ptt.active && ptt.locked) stopPttTalk();
+      else startPttTalk(true);
+    });
+  });
 
   // Load persistent Argo v4.0 data shortly after initial session boot
   setTimeout(() => {
