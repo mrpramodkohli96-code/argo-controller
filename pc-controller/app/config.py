@@ -18,7 +18,12 @@ RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", BASE_DIR)) if IS_FROZEN else BASE_D
 
 def get_data_dir() -> Path:
     custom = os.environ.get("FLEET_DATA_DIR")
-    path = Path(custom) if custom else (BASE_DIR / "data")
+    if custom:
+        path = Path(custom)
+    elif IS_FROZEN and os.environ.get("LOCALAPPDATA"):
+        path = Path(os.environ["LOCALAPPDATA"]) / "Argo"
+    else:
+        path = BASE_DIR / "data"
     path.mkdir(parents=True, exist_ok=True)
     return path
 
