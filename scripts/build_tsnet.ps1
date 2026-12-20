@@ -37,7 +37,7 @@ if (-not $SkipAndroid) {
     Write-Host "Building argo-tsnet.aar for Android (arm64)..." -ForegroundColor Cyan
     $OutAar = Join-Path $Bridge "argo-tsnet.aar"
     Remove-Item $OutAar -Force -ErrorAction SilentlyContinue
-    & "$env:USERPROFILE\go\bin\gomobile.exe" bind -target=android/arm64 -androidapi 26 -ldflags="-s -w" -o $OutAar ./mobile
+    & "$env:USERPROFILE\go\bin\gomobile.exe" bind -target=android/arm64 -androidapi 26 -ldflags="-s -w -extldflags=-Wl,-z,max-page-size=16384" -o $OutAar ./mobile
     if ($LASTEXITCODE -ne 0) { throw "Failed to build argo-tsnet.aar" }
 
     foreach ($app in @("android-agent", "android-admin")) {
