@@ -332,9 +332,10 @@
       const t = await api("/api/tunnel/status");
       const pill = $("tunnel-status-pill");
       if (t.public_url) {
+        const isTailscale = t.mode === "tailscale" || /^https?:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(t.public_url);
         const isPrivate = t.mode === "named" && /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(t.public_url);
-        pill.textContent = isPrivate ? "Private Tunnel" : "Tunnel Ready";
-        pill.title = isPrivate ? `Cloudflare Zero Trust Private (${t.public_url})` : t.public_url;
+        pill.textContent = isTailscale ? "Tailscale Private" : (isPrivate ? "Private Tunnel" : "Tunnel Ready");
+        pill.title = isTailscale ? `End-to-end encrypted Tailscale mesh (${t.public_url})` : (isPrivate ? `Cloudflare Zero Trust Private (${t.public_url})` : t.public_url);
         pill.className = "pill pill-online";
       } else if (t.running) {
         pill.textContent = "Tunnel Connecting";

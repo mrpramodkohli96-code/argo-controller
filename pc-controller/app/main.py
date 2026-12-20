@@ -2198,7 +2198,13 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/tunnel/status")
     def tunnel_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return tunnel.status()
+        st = tunnel.status()
+        saved_url = str(load_settings().get("public_url") or "").strip().rstrip("/")
+        if not st.get("public_url") and saved_url:
+            st["public_url"] = saved_url
+            if re.match(r"^https?://100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", saved_url):
+                st["mode"] = "tailscale"
+        return st
 
     @app.post("/api/tunnel/restart")
     def tunnel_restart(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
