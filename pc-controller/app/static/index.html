@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=19" />
+  <link rel="stylesheet" href="/static/styles.css?v=20" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -38,7 +38,7 @@
         </div>
         <div class="brand-text">
           <strong class="brand-title">Argo</strong>
-          <span class="brand-sub">v3.5</span>
+          <span class="brand-sub">v4.0</span>
         </div>
       </div>
 
@@ -56,6 +56,7 @@
       </nav>
 
       <div class="topbar-actions">
+        <button type="button" id="btn-open-cmd-palette" class="btn btn-ghost btn-sm" title="Command Palette (Ctrl+K)">⌘ Ctrl+K</button>
         <span id="ws-status-pill" class="pill pill-offline" title="WebSocket relay status">Offline</span>
         <span id="tunnel-status-pill" class="pill pill-muted" title="Internet tunnel status">Connecting</span>
         <button type="button" id="btn-open-pair" class="btn btn-primary btn-pill">+ Pair</button>
@@ -134,7 +135,7 @@
             <span class="fps-badge">120Hz</span>
           </div>
           <div class="footer-credit">
-            <strong>Argo v3.5.0</strong>
+            <strong>Argo v4.0.0</strong>
             <span>Created by Pramod Kumar Kohli (Ronnie)</span>
           </div>
         </div>
@@ -276,15 +277,15 @@
                       <span class="spec-label">Battery Health</span>
                       <strong id="info-bat-health">--</strong>
                       <span id="info-bat-detail" class="spec-sub tabular">--°C • -- mV</span>
-                      <svg class="eq-curve-svg" viewBox="0 0 220 46" preserveAspectRatio="none" aria-hidden="true">
+                      <svg id="bat-history-svg" class="eq-curve-svg" viewBox="0 0 220 46" preserveAspectRatio="none" aria-hidden="true">
                         <defs>
                           <linearGradient id="argoEqFill" x1="0" y1="0" x2="0" y2="1">
                             <stop offset="0%" class="eq-curve-fill-top"/>
                             <stop offset="100%" class="eq-curve-fill-bot"/>
                           </linearGradient>
                         </defs>
-                        <path d="M0,16 C22,17 30,28 48,29 C68,30 82,36 108,35 C132,34 150,35 170,30 C190,25 204,24 220,23 L220,46 L0,46 Z" fill="url(#argoEqFill)"/>
-                        <path d="M0,16 C22,17 30,28 48,29 C68,30 82,36 108,35 C132,34 150,35 170,30 C190,25 204,24 220,23" fill="none" class="eq-curve-stroke" stroke-width="2.2" stroke-linecap="round"/>
+                        <path id="bat-history-area" d="M0,22 L220,22 L220,46 L0,46 Z" fill="url(#argoEqFill)"/>
+                        <path id="bat-history-line" d="M0,22 L220,22" fill="none" class="eq-curve-stroke" stroke-width="2.2" stroke-linecap="round"/>
                       </svg>
                     </div>
                     <div class="spec-tile">
@@ -494,23 +495,37 @@
                   </div>
                 </div>
 
-                <!-- Separate Remote Photo Option -->
+                <!-- Separate Remote Photo Option + Live Camera Viewfinder (Option 1) -->
                 <div class="card">
                   <div class="card-header">
                     <div>
-                      <h3>Remote Photo</h3>
-                      <span class="muted small">Choose any available back or front lens</span>
+                      <h3>Live Camera Viewfinder &amp; Photo</h3>
+                      <span class="muted small">Preview live feed before capturing • choose any lens, zoom, or flash</span>
                     </div>
                     <button type="button" id="btn-refresh-cameras" class="btn btn-ghost btn-sm">Scan Cameras</button>
                   </div>
                   <div id="cameras-summary" class="camera-chips-row"></div>
+                  <div class="cam-preview-wrap hidden" id="cam-live-wrap">
+                    <img id="cam-live-img" alt="Live Camera Viewfinder" class="cam-live-img" />
+                    <span class="cam-live-badge">● LIVE VIEW</span>
+                  </div>
                   <div class="inline-form wrap-form">
                     <select id="photo-camera-select" aria-label="Photo Camera">
                       <option value="back">Back Camera (Default)</option>
                       <option value="front">Front Camera</option>
                     </select>
+                    <button type="button" id="btn-cam-preview-start" class="btn btn-secondary btn-sm">Start Preview</button>
+                    <button type="button" id="btn-cam-preview-stop" class="btn btn-ghost btn-sm hidden">Stop Preview</button>
                     <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Capture Photo</button>
                     <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Selfie</button>
+                  </div>
+                  <div class="cam-controls-row">
+                    <label class="volume-control" for="cam-zoom-slider">
+                      <span>Zoom <strong id="cam-zoom-val">1.0×</strong></span>
+                      <input type="range" id="cam-zoom-slider" min="1" max="8" step="0.2" value="1" />
+                    </label>
+                    <button type="button" id="btn-cam-flash" class="btn btn-ghost btn-sm">Flash: Off</button>
+                    <button type="button" id="btn-cam-mirror" class="btn btn-ghost btn-sm">Mirror</button>
                   </div>
                 </div>
 
@@ -569,11 +584,22 @@
                       <strong id="camera-preview-title">Latest Capture</strong>
                       <div id="camera-preview-saved" class="muted small"></div>
                     </div>
+                    <div class="btn-group">
+                    <button type="button" id="btn-open-save-folder-screen" class="btn btn-secondary btn-sm">Open Folder</button>
                     <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download</a>
+                  </div>
                   </div>
                   <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
                   <video id="camera-preview-video" controls class="preview-media hidden"></video>
                   <audio id="camera-preview-audio" controls class="preview-audio hidden"></audio>
+                  <div id="audio-transcript-box" class="transcript-box hidden">
+                    <div class="row-between">
+                      <strong class="small">Voice Transcript / Note</strong>
+                      <button type="button" id="btn-transcribe-audio" class="btn btn-ghost btn-sm">Auto Transcribe</button>
+                    </div>
+                    <textarea id="audio-transcript-text" rows="2" placeholder="Click Auto Transcribe (Whisper) or type a searchable note for this recording..."></textarea>
+                    <button type="button" id="btn-save-transcript" class="btn btn-secondary btn-sm">Save Note</button>
+                  </div>
                 </div>
 
                 <div class="card">
@@ -669,10 +695,31 @@
 
               <div class="card">
                 <div class="card-header">
-                  <h3>Location History</h3>
+                  <h3>Location History &amp; Playback</h3>
                   <button type="button" id="btn-refresh-loc-history" class="btn btn-ghost btn-sm">Refresh</button>
                 </div>
+                <div class="timeline-scrubber">
+                  <div class="btn-group">
+                    <button type="button" id="btn-timeline-play" class="btn btn-primary btn-sm">▶ Play Route</button>
+                    <span id="timeline-label" class="muted small tabular">Latest</span>
+                  </div>
+                  <input type="range" id="timeline-slider" min="0" max="0" value="0" aria-label="Route timeline scrubber" />
+                </div>
                 <div id="location-history-list" class="scroll-list tall"></div>
+
+                <div class="divider mt-sm"></div>
+                <div class="card-header mt-sm">
+                  <h3>Geofence Zones</h3>
+                  <button type="button" id="btn-add-geofence" class="btn btn-secondary btn-sm">+ Add Current</button>
+                </div>
+                <div id="geofence-list" class="stack-col"></div>
+
+                <div class="divider mt-sm"></div>
+                <div class="lost-mode-box mt-sm">
+                  <strong>Lost-Phone Mode</strong>
+                  <p class="muted small">Locks screen, forces 1s GPS, max siren &amp; snaps front selfie.</p>
+                  <button type="button" id="btn-activate-lost-mode" class="btn btn-danger btn-sm btn-full">Activate Lost Mode</button>
+                </div>
               </div>
             </div>
           </section>
@@ -755,6 +802,8 @@
                 <div class="inner-segs" role="tablist" aria-label="Message Views">
                   <button type="button" class="inner-seg active" data-msg-view="sms">SMS Table</button>
                   <button type="button" class="inner-seg" data-msg-view="social">WhatsApp &amp; Social</button>
+                  <button type="button" class="inner-seg" data-msg-view="calls">Call Log</button>
+                  <button type="button" class="inner-seg" data-msg-view="contacts">Contacts</button>
                   <button type="button" class="inner-seg" data-msg-view="alerts">Notifications &amp; UI</button>
                 </div>
                 <span id="sms-unread-badge" class="pill pill-accent">0 unread</span>
@@ -832,7 +881,40 @@
                 </div>
               </div>
 
-              <!-- Sub-view 3: Notifications & UI Tree -->
+              <!-- Sub-view 3: Call Log (Option 4) -->
+              <div id="msgview-calls" class="media-subview">
+                <div class="msg-toolbar">
+                  <div class="inner-segs" role="group" aria-label="Filter calls">
+                    <button type="button" class="inner-seg active" data-call-filter="all">All</button>
+                    <button type="button" class="inner-seg" data-call-filter="missed">Missed</button>
+                    <button type="button" class="inner-seg" data-call-filter="incoming">Incoming</button>
+                    <button type="button" class="inner-seg" data-call-filter="outgoing">Outgoing</button>
+                  </div>
+                  <button type="button" id="btn-load-calls" class="btn btn-primary btn-sm">Load Call Log</button>
+                </div>
+                <div id="call-log-list" class="scroll-list tall mt-sm">
+                  <p class="muted small">Click <strong>Load Call Log</strong> to inspect missed, incoming, and outgoing calls.</p>
+                </div>
+              </div>
+
+              <!-- Sub-view 4: Contacts Dialer (Option 4) -->
+              <div id="msgview-contacts" class="media-subview">
+                <div class="msg-toolbar">
+                  <div class="search-field compact-search" style="flex:1">
+                    <svg class="icon-xs search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" id="contacts-filter" placeholder="Search name or phone number..." />
+                  </div>
+                  <div class="btn-group">
+                    <button type="button" id="btn-export-contacts" class="btn btn-secondary btn-sm">Export .vcf</button>
+                    <button type="button" id="btn-load-contacts" class="btn btn-primary btn-sm">Load Contacts</button>
+                  </div>
+                </div>
+                <div id="contacts-list" class="scroll-list tall mt-sm">
+                  <p class="muted small">Click <strong>Load Contacts</strong> to search and dial or message directly from PC.</p>
+                </div>
+              </div>
+
+              <!-- Sub-view 5: Notifications & UI Tree -->
               <div id="msgview-alerts" class="media-subview">
                 <div class="two-col-grid">
                   <div>
@@ -982,6 +1064,30 @@
               </div>
             </div>
 
+            <div class="card mt-sm">
+              <div class="card-header">
+                <div>
+                  <h3>Storage Analyzer &amp; Backups</h3>
+                  <span class="muted small">Category breakdown, largest files &amp; one-click APK / SMS / Contacts export</span>
+                </div>
+                <div class="btn-group">
+                  <button type="button" id="btn-export-sms-json" class="btn btn-secondary btn-sm">Export SMS</button>
+                  <button type="button" id="btn-scan-storage" class="btn btn-primary btn-sm">Scan Storage</button>
+                </div>
+              </div>
+              <div class="storage-bar" id="storage-bar">
+                <span class="sb-photos" style="width:20%"></span>
+                <span class="sb-videos" style="width:25%"></span>
+                <span class="sb-wa" style="width:15%"></span>
+                <span class="sb-dl" style="width:10%"></span>
+                <span class="sb-audio" style="width:5%"></span>
+              </div>
+              <div id="storage-legend" class="camera-chips-row mt-xs"></div>
+              <div id="storage-largest-list" class="scroll-list mt-xs">
+                <p class="muted small">Click <strong>Scan Storage</strong> to analyze Photos, Videos, WhatsApp, Downloads &amp; find large files.</p>
+              </div>
+            </div>
+
             <div class="two-col-grid mt-sm">
               <!-- Remote APK Installer -->
               <div class="card">
@@ -1097,6 +1203,7 @@
                     <div class="inline-form">
                       <input type="text" id="setting-save-dir" placeholder="C:\Users\...\Downloads\Argo" />
                       <button type="button" id="btn-browse-save-dir" class="btn btn-secondary btn-sm">Browse…</button>
+                      <button type="button" id="btn-open-save-folder" class="btn btn-ghost btn-sm">Open Folder</button>
                     </div>
                   </label>
                   <label class="toggle-row">
@@ -1174,6 +1281,30 @@
                     </div>
                     <input type="checkbox" id="toggle-smooth-motion" class="ios-switch" checked />
                   </div>
+                </div>
+
+                <!-- Smart Automations (Option 2) -->
+                <div class="card">
+                  <div class="card-header">
+                    <div>
+                      <h3>Smart Automations</h3>
+                      <span class="muted small">Automatic IF → THEN rules evaluated live</span>
+                    </div>
+                  </div>
+                  <form id="automation-form" class="inline-form wrap-form">
+                    <input type="text" id="auto-name" placeholder="Rule name (e.g. Low Battery Alert)" required />
+                    <select id="auto-trigger">
+                      <option value="battery_below">Battery ≤ %</option>
+                    </select>
+                    <input type="number" id="auto-value" value="15" min="5" max="95" style="width:74px" />
+                    <select id="auto-action">
+                      <option value="alert">Desktop Alert</option>
+                      <option value="get_location">Alert + Save GPS</option>
+                      <option value="low_brightness">Alert + Dim 25%</option>
+                    </select>
+                    <button type="submit" class="btn btn-primary btn-sm">+ Add Rule</button>
+                  </form>
+                  <div id="automations-list" class="stack-col mt-xs"></div>
                 </div>
 
                 <!-- Version & Fix Changelog -->
@@ -1290,8 +1421,25 @@
     </div>
   </dialog>
 
+  <!-- Global Ctrl+K Command Palette (Option 2) -->
+  <dialog id="cmd-palette-dialog" class="modal cmd-palette-modal">
+    <div class="cmd-palette-head">
+      <input type="search" id="cmd-palette-input" placeholder="Type a command, tab, or action (e.g. lock, camera, gps, memory)..." autocomplete="off" />
+      <form method="dialog"><button type="submit" class="icon-btn" aria-label="Close">✕</button></form>
+    </div>
+    <div id="cmd-palette-list" class="cmd-palette-list"></div>
+  </dialog>
+
+  <!-- Full-Window Drag-and-Drop Overlay (Option 3) -->
+  <div id="drag-drop-overlay" class="drag-drop-overlay hidden">
+    <div class="drag-drop-box">
+      <h2>Drop file or APK to push to phone(s)</h2>
+      <p class="muted small">Sends automatically to your selected device or broadcasts to all online devices.</p>
+    </div>
+  </div>
+
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=17"></script>
+  <script src="/static/app.js?v=18"></script>
 </body>
 </html>

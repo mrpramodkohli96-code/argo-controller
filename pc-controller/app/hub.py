@@ -115,6 +115,10 @@ class FleetHub:
             telemetry = data.get("telemetry") or {}
             capabilities = data.get("capabilities")
             self.db.update_device_telemetry(device_id, telemetry, capabilities)
+            try:
+                self.db.record_telemetry_point(device_id, telemetry)
+            except Exception:
+                pass
             await self.broadcast_to_owner(
                 owner_id,
                 {
@@ -125,6 +129,32 @@ class FleetHub:
                     "timestamp": int(time.time()),
                 },
             )
+            # Evaluate battery automations
+            try:
+                bat = telemetry.get("battery")
+                if isinstance(bat, (int, float)) and bat >= 0:
+                    now_ts = int(time.time())
+                    for rule in self.db.list_automations(owner_id):
+                        if not rule.get("enabled") or rule.get("trigger_type") != "battery_below":
+                            continue
+                        thresh = float(rule.get("trigger_value") or 15)
+                        if bat <= thresh and (now_ts - int(rule.get("last_triggered") or 0)) > 600:
+                            self.db.update_automation(owner_id, rule["id"], {"last_triggered": now_ts})
+                            await self.broadcast_to_owner(
+                                owner_id,
+                                {
+                                    "type": "automation_alert",
+                                    "device_id": device_id,
+                                    "rule_name": rule["name"],
+                                    "message": f"{rule['name']}: Battery at {int(bat)}% (≤ {int(thresh)}%)",
+                                },
+                            )
+                            if rule.get("action_type") == "get_location":
+                                await self.send_command(owner_id, device_id, "get_location", {}, await_ack=False, skip_audit=True)
+                            elif rule.get("action_type") == "low_brightness":
+                                await self.send_command(owner_id, device_id, "set_system_toggle", {"toggle": "brightness", "value": 25}, await_ack=False, skip_audit=True)
+            except Exception:
+                pass
 
         elif msg_type == "location":
             loc_payload = data.get("location") or data
@@ -138,6 +168,38 @@ class FleetHub:
                         "location": entry,
                     },
                 )
+                # Evaluate geofence enter/exit alerts
+                try:
+                    import math
+                    lat1, lon1 = float(entry["lat"]), float(entry["lon"])
+                    for gf in self.db.list_geofences(owner_id, device_id):
+                        if not gf.get("enabled"):
+                            continue
+                        lat2, lon2 = float(gf["lat"]), float(gf["lon"])
+                        dlat = math.radians(lat2 - lat1)
+                        dlon = math.radians(lon2 - lon1)
+                        a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2) ** 2
+                        dist_m = 6371000.0 * 2 * math.atan2(math.sqrt(a), math.sqrt(max(0.0, 1 - a)))
+                        inside = dist_m <= float(gf.get("radius_m") or 250)
+                        new_state = "inside" if inside else "outside"
+                        old_state = gf.get("last_state") or "unknown"
+                        if old_state != new_state:
+                            self.db.update_geofence(owner_id, gf["id"], {"last_state": new_state})
+                            if old_state != "unknown":
+                                await self.broadcast_to_owner(
+                                    owner_id,
+                                    {
+                                        "type": "geofence_alert",
+                                        "device_id": device_id,
+                                        "zone": gf["name"],
+                                        "state": new_state,
+                                        "message": f"Geofence {gf['name']}: {'Entered' if inside else 'Exited'} zone ({int(dist_m)}m)",
+                                    },
+                                )
+                                if inside and gf.get("auto_silent"):
+                                    await self.send_command(owner_id, device_id, "set_ringer", {"mode": "vibrate"}, await_ack=False, skip_audit=True)
+                except Exception:
+                    pass
 
         elif msg_type == "screen_frame":
             frame_packet = {
@@ -151,7 +213,20 @@ class FleetHub:
             self.latest_frames[device_id] = frame_packet
             await self.broadcast_to_owner(owner_id, frame_packet)
 
-        elif msg_type in ("ui_tree", "apps", "notifications", "social_messages", "social_message", "clipboard", "messages", "media_list", "files_list", "file_text", "cameras_list"):
+        elif msg_type == "camera_frame":
+            await self.broadcast_to_owner(
+                owner_id,
+                {
+                    "type": "camera_frame",
+                    "device_id": device_id,
+                    "image": data.get("image", ""),
+                    "width": data.get("width", 0),
+                    "height": data.get("height", 0),
+                    "timestamp": data.get("timestamp", int(time.time() * 1000)),
+                },
+            )
+
+        elif msg_type in ("ui_tree", "apps", "notifications", "social_messages", "social_message", "clipboard", "messages", "media_list", "files_list", "file_text", "cameras_list", "call_log", "contacts_list", "storage_stats"):
             await self.broadcast_to_owner(
                 owner_id,
                 {

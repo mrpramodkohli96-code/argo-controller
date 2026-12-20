@@ -393,6 +393,33 @@
       return;
     }
 
+    if (msg.type === "camera_frame" && msg.device_id === state.selectedId) {
+      const img = $("cam-live-img");
+      const wrap = $("cam-live-wrap");
+      if (img && wrap && msg.image) {
+        img.src = `data:image/jpeg;base64,${msg.image}`;
+        wrap.classList.remove("hidden");
+      }
+      return;
+    }
+    if (msg.type === "call_log" && msg.device_id === state.selectedId) {
+      state.callLogCache = msg.data || [];
+      renderCallLog();
+      return;
+    }
+    if (msg.type === "contacts_list" && msg.device_id === state.selectedId) {
+      state.contactsCache = msg.data || [];
+      renderContacts();
+      return;
+    }
+    if (msg.type === "storage_stats" && msg.device_id === state.selectedId) {
+      renderStorageStats(msg.data || {});
+      return;
+    }
+    if (msg.type === "geofence_alert" || msg.type === "automation_alert") {
+      showToast(msg.message || msg.rule_name || "Alert");
+      return;
+    }
     if (msg.type === "screen_frame" && msg.device_id === state.selectedId) {
       drawScreenFrame(msg.image, msg.width, msg.height);
       return;
@@ -2054,13 +2081,18 @@
   }
 
   // ---- SMS, Notifications & UI Tree ----
-  // Message Sub-Views (SMS Table | WhatsApp & Social | Notifications & UI)
+  // Message Sub-Views (SMS Table | WhatsApp & Social | Call Log | Contacts | Notifications & UI)
   document.querySelectorAll("[data-msg-view]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const view = btn.dataset.msgView;
       document.querySelectorAll("[data-msg-view]").forEach((b) => b.classList.toggle("active", b === btn));
-      ["sms", "social", "alerts"].forEach((v) => $(`msgview-${v}`).classList.toggle("active", v === view));
+      ["sms", "social", "calls", "contacts", "alerts"].forEach((v) => {
+        const p = $(`msgview-${v}`);
+        if (p) p.classList.toggle("active", v === view);
+      });
       if (view === "social" && state.selectedId) sendCommand("get_social_messages");
+      if (view === "calls" && state.selectedId) sendCommand("list_call_log", { limit: 80 });
+      if (view === "contacts" && state.selectedId) sendCommand("list_contacts", { limit: 180 });
     });
   });
 
@@ -2172,6 +2204,41 @@
       body.textContent = m.text || "";
       row.appendChild(head);
       row.appendChild(body);
+      // Option 4: Smart OTP copy pill
+      if (m.otp) {
+        const otpBtn = document.createElement("button");
+        otpBtn.type = "button";
+        otpBtn.className = "otp-btn mt-xs";
+        otpBtn.textContent = `Copy OTP: ${m.otp}`;
+        otpBtn.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(String(m.otp));
+          showToast(`Copied OTP ${m.otp}`);
+        });
+        row.appendChild(otpBtn);
+      }
+      // Option 4: Direct inline WhatsApp / Social reply via Android RemoteInput
+      if (m.can_reply && m.key) {
+        const rf = document.createElement("form");
+        rf.className = "reply-inline";
+        const ri = document.createElement("input");
+        ri.type = "text";
+        ri.placeholder = "Direct reply…";
+        const rb = document.createElement("button");
+        rb.type = "submit";
+        rb.className = "btn btn-primary btn-sm";
+        rb.textContent = "Reply";
+        rf.appendChild(ri);
+        rf.appendChild(rb);
+        rf.addEventListener("submit", (ev) => {
+          ev.preventDefault();
+          const txt = ri.value.trim();
+          if (!txt) return;
+          sendCommand("reply_notification", { key: m.key, text: txt });
+          ri.value = "";
+          showToast(`Reply sent to ${m.sender || m.app}`);
+        });
+        row.appendChild(rf);
+      }
       container.appendChild(row);
     }
   }
@@ -2612,8 +2679,484 @@
     dlg.addEventListener("click", (e) => { if (e.target === dlg) dlg.close(); });
   });
 
-  // Quick Keyboard Shortcuts (Alt + Key)
+  // =========================================================================
+  // ARGO v4.0.0 — All 6 Major Upgrades + Persistent Captures + Open Folder
+  // =========================================================================
+  state.callLogCache = [];
+  state.callFilter = "all";
+  state.contactsCache = [];
+  state.activeCaptureTransferId = "";
+  state.camFlashOn = false;
+  state.timelineTimer = null;
+
+  // Option 1: Live Camera Viewfinder Controls
+  if ($("btn-cam-preview-start")) {
+    $("btn-cam-preview-start").addEventListener("click", () => {
+      const ch = parseCameraChoice($("photo-camera-select")?.value, "back");
+      sendCommand("start_camera_preview", ch);
+      $("btn-cam-preview-start").classList.add("hidden");
+      $("btn-cam-preview-stop").classList.remove("hidden");
+      $("cam-live-wrap").classList.remove("hidden");
+    });
+  }
+  if ($("btn-cam-preview-stop")) {
+    $("btn-cam-preview-stop").addEventListener("click", () => {
+      sendCommand("stop_camera_preview");
+      $("btn-cam-preview-stop").classList.add("hidden");
+      $("btn-cam-preview-start").classList.remove("hidden");
+      $("cam-live-wrap").classList.add("hidden");
+    });
+  }
+  if ($("cam-zoom-slider")) {
+    $("cam-zoom-slider").addEventListener("input", (e) => {
+      const z = Number(e.target.value || 1);
+      if ($("cam-zoom-val")) $("cam-zoom-val").textContent = `${z.toFixed(1)}×`;
+      sendCommand("set_camera_zoom", { zoom: z });
+    });
+  }
+  if ($("btn-cam-flash")) {
+    $("btn-cam-flash").addEventListener("click", () => {
+      state.camFlashOn = !state.camFlashOn;
+      $("btn-cam-flash").textContent = `Flash: ${state.camFlashOn ? "On" : "Off"}`;
+      $("btn-cam-flash").classList.toggle("btn-primary", state.camFlashOn);
+      sendCommand("set_camera_flash", { on: state.camFlashOn });
+    });
+  }
+  if ($("btn-cam-mirror")) {
+    $("btn-cam-mirror").addEventListener("click", () => {
+      $("cam-live-img")?.classList.toggle("is-mirrored");
+    });
+  }
+
+  // Open Save Folder Buttons
+  async function openCustomSaveFolder() {
+    try {
+      const res = await api("/api/settings/open-folder", { method: "POST" });
+      showToast(res.ok ? `Opened ${res.path}` : (res.detail || "Could not open folder"));
+    } catch (e) { showToast(e.message); }
+  }
+  if ($("btn-open-save-folder")) $("btn-open-save-folder").addEventListener("click", openCustomSaveFolder);
+  if ($("btn-open-save-folder-screen")) $("btn-open-save-folder-screen").addEventListener("click", openCustomSaveFolder);
+
+  // Persistent Recent Captures + Voice Transcript / Note
+  async function loadPersistentCaptures() {
+    if (!state.selectedId) return;
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/captures?limit=30`);
+      const items = res.captures || [];
+      if (!items.length) return;
+      state.recentCaptures = items.map((c) => ({
+        ...c,
+        authUrl: `${c.url}?token=${encodeURIComponent(state.token)}`,
+        dlUrl: `${c.url}?token=${encodeURIComponent(state.token)}&download=1`,
+      }));
+      renderRecentCaptures();
+    } catch {}
+  }
+
+  const _origShowCapture = showCaptureInPlayer;
+  showCaptureInPlayer = function (msg, authUrl, dlUrl) {
+    state.activeCaptureTransferId = msg.transfer_id || "";
+    _origShowCapture(msg, authUrl, dlUrl);
+    const tbox = $("audio-transcript-box");
+    const ttxt = $("audio-transcript-text");
+    const isAudio = String(msg.mime || "").startsWith("audio/") || msg.kind === "audio_capture";
+    if (tbox && ttxt) {
+      tbox.classList.toggle("hidden", !isAudio);
+      if (isAudio) ttxt.value = msg.transcript || "";
+    }
+  };
+
+  if ($("btn-transcribe-audio")) {
+    $("btn-transcribe-audio").addEventListener("click", async () => {
+      if (!state.activeCaptureTransferId) return showToast("Play a voice recording first");
+      showToast("Transcribing voice recording…");
+      try {
+        const res = await api(`/api/transfers/${encodeURIComponent(state.activeCaptureTransferId)}/transcribe`, { method: "POST" });
+        if (res.ok) {
+          $("audio-transcript-text").value = res.transcript || "";
+          showToast(`Transcribed (${res.engine})`);
+        } else {
+          showToast(res.detail || "Transcription unavailable");
+        }
+      } catch (e) { showToast(e.message); }
+    });
+  }
+  if ($("btn-save-transcript")) {
+    $("btn-save-transcript").addEventListener("click", async () => {
+      if (!state.activeCaptureTransferId) return;
+      const txt = $("audio-transcript-text").value.trim();
+      try {
+        await api(`/api/transfers/${encodeURIComponent(state.activeCaptureTransferId)}/transcribe`, {
+          method: "POST",
+          body: JSON.stringify({ transcript: txt }),
+        });
+        showToast("Voice note saved");
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
+  // Option 2: Global Ctrl+K Command Palette
+  const PALETTE_ACTIONS = [
+    { label: "Dashboard & Diagnostics", hint: "Tab", run: () => switchTab("control") },
+    { label: "Screen Mirror, Camera & Recorders", hint: "Tab", run: () => switchTab("screen") },
+    { label: "Live GPS Location & Geofences", hint: "Alt+G", run: () => switchTab("location") },
+    { label: "Photos, Videos & All Files", hint: "Alt+F", run: () => switchTab("media") },
+    { label: "SMS, WhatsApp, Calls & Contacts", hint: "Alt+M", run: () => switchTab("messages") },
+    { label: "Permissions Hub", hint: "Tab", run: () => switchTab("mdm") },
+    { label: "Device Settings, Storage & APK", hint: "Tab", run: () => switchTab("device-settings") },
+    { label: "App Settings, Save Folder & Automations", hint: "Tab", run: () => switchTab("settings") },
+    { label: "Lock Phone Screen", hint: "Alt+L", run: () => sendCommand("lock") },
+    { label: "Unlock Phone → Home", hint: "Alt+U", run: () => $("btn-unlock-device")?.click() },
+    { label: "Free / Clear Phone RAM", hint: "Boost", run: () => $("btn-clear-memory")?.click() },
+    { label: "Scan Available Cameras", hint: "Camera", run: () => { switchTab("screen"); sendCommand("list_cameras"); } },
+    { label: "Scan Phone Storage", hint: "Storage", run: () => { switchTab("device-settings"); sendCommand("get_storage_stats"); } },
+    { label: "Activate Lost-Phone Mode", hint: "Safety", run: () => triggerLostMode() },
+    { label: "Open Custom Save Folder", hint: "Explorer", run: () => openCustomSaveFolder() },
+    { label: "Stop All Actions (Ring/Torch/Stream)", hint: "Alt+S", run: () => triggerStopAllActions() },
+    { label: "End Active Call", hint: "Alt+E", run: () => runSmartAction("end_call", {}) },
+    { label: "Toggle Dark / Light Mode", hint: "Theme", run: () => $("btn-theme-toggle")?.click() },
+  ];
+
+  function openCmdPalette() {
+    const dlg = $("cmd-palette-dialog");
+    const inp = $("cmd-palette-input");
+    if (!dlg || !inp) return;
+    inp.value = "";
+    renderCmdPalette("");
+    if (!dlg.open) dlg.showModal();
+    setTimeout(() => inp.focus(), 20);
+  }
+  function renderCmdPalette(q) {
+    const list = $("cmd-palette-list");
+    if (!list) return;
+    const ql = String(q || "").trim().toLowerCase();
+    list.replaceChildren();
+    const hits = PALETTE_ACTIONS.filter((a) => !ql || a.label.toLowerCase().includes(ql) || a.hint.toLowerCase().includes(ql));
+    for (const a of hits) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "cmd-palette-item";
+      const sp = document.createElement("span"); sp.textContent = a.label;
+      const pill = document.createElement("span"); pill.className = "pill"; pill.textContent = a.hint;
+      btn.appendChild(sp); btn.appendChild(pill);
+      btn.addEventListener("click", () => { $("cmd-palette-dialog").close(); a.run(); });
+      list.appendChild(btn);
+    }
+  }
+  if ($("btn-open-cmd-palette")) $("btn-open-cmd-palette").addEventListener("click", openCmdPalette);
+  if ($("cmd-palette-input")) $("cmd-palette-input").addEventListener("input", (e) => renderCmdPalette(e.target.value));
+
+  // Option 2: Smart Automations CRUD
+  async function loadAutomations() {
+    const list = $("automations-list");
+    if (!list) return;
+    try {
+      const res = await api("/api/automations");
+      const rules = res.automations || [];
+      list.replaceChildren();
+      for (const r of rules) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        const info = document.createElement("div");
+        const st = document.createElement("strong"); st.textContent = r.name;
+        const sub = document.createElement("div"); sub.className = "muted small";
+        sub.textContent = `IF battery ≤ ${r.trigger_value}% → ${r.action_type}`;
+        info.appendChild(st); info.appendChild(sub);
+        const right = document.createElement("div"); right.className = "btn-group";
+        const sw = document.createElement("input"); sw.type = "checkbox"; sw.className = "ios-switch"; sw.checked = Boolean(r.enabled);
+        sw.addEventListener("change", () => api(`/api/automations/${r.id}`, { method: "PUT", body: JSON.stringify({ enabled: sw.checked ? 1 : 0 }) }));
+        const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-ghost btn-sm"; del.textContent = "✕";
+        del.addEventListener("click", async () => { await api(`/api/automations/${r.id}`, { method: "DELETE" }); loadAutomations(); });
+        right.appendChild(sw); right.appendChild(del);
+        row.appendChild(info); row.appendChild(right);
+        list.appendChild(row);
+      }
+    } catch {}
+  }
+  if ($("automation-form")) {
+    $("automation-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await api("/api/automations", {
+        method: "POST",
+        body: JSON.stringify({
+          name: $("auto-name").value.trim(),
+          trigger_type: $("auto-trigger").value,
+          trigger_value: $("auto-value").value,
+          action_type: $("auto-action").value,
+        }),
+      });
+      $("auto-name").value = "";
+      showToast("Automation rule added");
+      loadAutomations();
+    });
+  }
+
+  // Option 3: Full-Window Drag-and-Drop File/APK Push
+  let dragDepth = 0;
+  document.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    dragDepth++;
+    $("drag-drop-overlay")?.classList.remove("hidden");
+  });
+  document.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) $("drag-drop-overlay")?.classList.add("hidden");
+  });
+  document.addEventListener("dragover", (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault(); });
+  document.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepth = 0;
+    $("drag-drop-overlay")?.classList.add("hidden");
+    const file = e.dataTransfer.files[0];
+    const fd = new FormData();
+    fd.append("file", file);
+    if (state.selectedId) fd.append("device_ids", state.selectedId);
+    showToast(`Sending ${file.name} to device…`);
+    try {
+      const res = await fetch("/api/devices/broadcast-file", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${state.token}` },
+        body: fd,
+      });
+      const data = await res.json();
+      showToast(data.ok ? `Sent ${data.filename} (${data.sent}/${data.total} device)` : "Upload failed");
+    } catch (err) { showToast(err.message); }
+  });
+
+  // Option 4: Call Log & Contacts Dialer
+  document.querySelectorAll("[data-call-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.callFilter = btn.dataset.callFilter;
+      document.querySelectorAll("[data-call-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderCallLog();
+    });
+  });
+  if ($("btn-load-calls")) $("btn-load-calls").addEventListener("click", () => sendCommand("list_call_log", { limit: 80 }));
+  function renderCallLog() {
+    const list = $("call-log-list");
+    if (!list) return;
+    list.replaceChildren();
+    const rows = state.callLogCache.filter((c) => state.callFilter === "all" || c.type === state.callFilter);
+    if (!rows.length) { list.innerHTML = '<p class="muted small">No call log entries found.</p>'; return; }
+    for (const c of rows) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const left = document.createElement("div");
+      const name = document.createElement("strong"); name.textContent = c.name || c.number || "Unknown";
+      const sub = document.createElement("div"); sub.className = "muted small tabular";
+      sub.textContent = `${c.type.toUpperCase()} • ${c.number} • ${c.duration_sec}s • ${formatTime(c.date)}`;
+      left.appendChild(name); left.appendChild(sub);
+      const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-primary btn-sm"; btn.textContent = "Call";
+      btn.addEventListener("click", () => runSmartAction("dial", { number: c.number }));
+      row.appendChild(left); row.appendChild(btn);
+      list.appendChild(row);
+    }
+  }
+  if ($("btn-load-contacts")) $("btn-load-contacts").addEventListener("click", () => sendCommand("list_contacts", { limit: 180 }));
+  if ($("contacts-filter")) $("contacts-filter").addEventListener("input", renderContacts);
+  function renderContacts() {
+    const list = $("contacts-list");
+    if (!list) return;
+    const q = ($("contacts-filter")?.value || "").trim().toLowerCase();
+    list.replaceChildren();
+    const rows = state.contactsCache.filter((c) => !q || `${c.name} ${c.number}`.toLowerCase().includes(q));
+    if (!rows.length) { list.innerHTML = '<p class="muted small">No matching contacts.</p>'; return; }
+    for (const c of rows) {
+      const row = document.createElement("div"); row.className = "list-row";
+      const left = document.createElement("div");
+      const n = document.createElement("strong"); n.textContent = c.name;
+      const num = document.createElement("div"); num.className = "muted small tabular"; num.textContent = c.number;
+      left.appendChild(n); left.appendChild(num);
+      const acts = document.createElement("div"); acts.className = "btn-group";
+      const cb = document.createElement("button"); cb.type = "button"; cb.className = "btn btn-primary btn-sm"; cb.textContent = "Call";
+      cb.addEventListener("click", () => runSmartAction("dial", { number: c.number }));
+      acts.appendChild(cb);
+      row.appendChild(left); row.appendChild(acts);
+      list.appendChild(row);
+    }
+  }
+  if ($("btn-export-contacts")) {
+    $("btn-export-contacts").addEventListener("click", async () => {
+      if (!state.selectedId || !state.contactsCache.length) return showToast("Load contacts first");
+      const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/export-data`, {
+        method: "POST", body: JSON.stringify({ kind: "contacts", items: state.contactsCache }),
+      });
+      showToast(`Exported ${r.count} contacts → ${r.saved_path}`);
+    });
+  }
+  if ($("btn-export-sms-json")) {
+    $("btn-export-sms-json").addEventListener("click", async () => {
+      if (!state.selectedId || !state.smsCache.length) return showToast("Load SMS first");
+      const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/export-data`, {
+        method: "POST", body: JSON.stringify({ kind: "sms", items: state.smsCache }),
+      });
+      showToast(`Exported ${r.count} SMS → ${r.saved_path}`);
+    });
+  }
+
+  // Option 5: Timeline Playback Scrubber, Geofences & Lost Mode
+  function syncTimelineBounds() {
+    const sl = $("timeline-slider");
+    const pts = state.locationsCache || [];
+    if (!sl) return;
+    sl.max = String(Math.max(0, pts.length - 1));
+    sl.value = "0";
+  }
+  if ($("timeline-slider")) {
+    $("timeline-slider").addEventListener("input", (e) => {
+      const idx = Number(e.target.value || 0);
+      const pts = state.locationsCache || [];
+      if (!pts[idx]) return;
+      const pt = pts[idx];
+      if ($("timeline-label")) $("timeline-label").textContent = formatTime(pt.recorded_at);
+      drawTrailCanvas(pts.slice(idx));
+    });
+  }
+  if ($("btn-timeline-play")) {
+    $("btn-timeline-play").addEventListener("click", () => {
+      const sl = $("timeline-slider");
+      const pts = state.locationsCache || [];
+      if (!pts.length) return showToast("No location history yet");
+      if (state.timelineTimer) {
+        clearInterval(state.timelineTimer); state.timelineTimer = null;
+        $("btn-timeline-play").textContent = "▶ Play Route"; return;
+      }
+      let idx = pts.length - 1;
+      $("btn-timeline-play").textContent = "⏸ Pause";
+      state.timelineTimer = setInterval(() => {
+        if (idx < 0) {
+          clearInterval(state.timelineTimer); state.timelineTimer = null;
+          $("btn-timeline-play").textContent = "▶ Play Route"; return;
+        }
+        sl.value = String(idx);
+        if ($("timeline-label")) $("timeline-label").textContent = formatTime(pts[idx].recorded_at);
+        drawTrailCanvas(pts.slice(idx));
+        idx--;
+      }, 420);
+    });
+  }
+
+  async function loadGeofences() {
+    const list = $("geofence-list");
+    if (!list || !state.selectedId) return;
+    try {
+      const res = await api(`/api/geofences?device_id=${encodeURIComponent(state.selectedId)}`);
+      list.replaceChildren();
+      for (const gf of res.geofences || []) {
+        const row = document.createElement("div"); row.className = "list-row";
+        const info = document.createElement("div");
+        const nm = document.createElement("strong"); nm.textContent = gf.name;
+        const sub = document.createElement("div"); sub.className = "muted small tabular";
+        sub.textContent = `${Math.round(gf.radius_m)}m • ${gf.last_state}`;
+        info.appendChild(nm); info.appendChild(sub);
+        const del = document.createElement("button"); del.type = "button"; del.className = "btn btn-ghost btn-sm"; del.textContent = "✕";
+        del.addEventListener("click", async () => { await api(`/api/geofences/${gf.id}`, { method: "DELETE" }); loadGeofences(); });
+        row.appendChild(info); row.appendChild(del);
+        list.appendChild(row);
+      }
+    } catch {}
+  }
+  if ($("btn-add-geofence")) {
+    $("btn-add-geofence").addEventListener("click", async () => {
+      const latest = (state.locationsCache && state.locationsCache[0]);
+      if (!state.selectedId || !latest) return showToast("Get a GPS fix first");
+      const name = prompt("Geofence zone name (e.g. Home, Office):", "Home");
+      if (!name) return;
+      const radius = Number(prompt("Radius in meters:", "250") || 250);
+      await api("/api/geofences", {
+        method: "POST",
+        body: JSON.stringify({ device_id: state.selectedId, name, lat: latest.lat, lon: latest.lon, radius_m: radius }),
+      });
+      showToast(`Geofence "${name}" added`);
+      loadGeofences();
+    });
+  }
+  async function triggerLostMode() {
+    if (!state.selectedId) return showToast("Select a device first");
+    if (!confirm("Activate Lost Mode? Locks phone, forces 1s GPS, sounds max siren, and snaps a front photo.")) return;
+    const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/lost-mode`, { method: "POST" });
+    showToast(r.detail || "Lost Mode activated");
+  }
+  if ($("btn-activate-lost-mode")) $("btn-activate-lost-mode").addEventListener("click", triggerLostMode);
+
+  // Option 6: Real 24h Battery Curve + Storage Analyzer
+  async function loadBatteryHistoryCurve() {
+    if (!state.selectedId) return;
+    const line = $("bat-history-line");
+    const area = $("bat-history-area");
+    if (!line || !area) return;
+    try {
+      const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/battery-history?hours=24`);
+      const pts = res.points || [];
+      if (pts.length < 2) return;
+      const w = 220, h = 42;
+      const coords = pts.map((p, i) => {
+        const x = (i / (pts.length - 1)) * w;
+        const y = h - Math.max(0, Math.min(100, p.battery)) / 100 * (h - 6) - 3;
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      });
+      const dLine = "M" + coords.join(" L");
+      line.setAttribute("d", dLine);
+      area.setAttribute("d", `${dLine} L${w},46 L0,46 Z`);
+    } catch {}
+  }
+
+  if ($("btn-scan-storage")) {
+    $("btn-scan-storage").addEventListener("click", () => {
+      sendCommand("get_storage_stats");
+      showToast("Analyzing phone storage…");
+    });
+  }
+  function renderStorageStats(st) {
+    const total = Number(st.total_bytes || 1);
+    const bar = $("storage-bar");
+    const legend = $("storage-legend");
+    const large = $("storage-largest-list");
+    const pct = (b) => Math.max(1, (Number(b || 0) / total) * 100).toFixed(1) + "%";
+    if (bar) {
+      bar.querySelector(".sb-photos").style.width = pct(st.photos_bytes);
+      bar.querySelector(".sb-videos").style.width = pct(st.videos_bytes);
+      bar.querySelector(".sb-wa").style.width = pct(st.whatsapp_bytes);
+      bar.querySelector(".sb-dl").style.width = pct(st.downloads_bytes);
+      bar.querySelector(".sb-audio").style.width = pct(st.audio_bytes);
+    }
+    if (legend) {
+      legend.replaceChildren();
+      [
+        ["Photos", st.photos_bytes], ["Videos", st.videos_bytes],
+        ["WhatsApp", st.whatsapp_bytes], ["Downloads", st.downloads_bytes],
+        ["Audio", st.audio_bytes], ["Free", st.free_bytes],
+      ].forEach(([lbl, val]) => {
+        const c = document.createElement("span");
+        c.className = "camera-chip";
+        c.textContent = `${lbl}: ${formatSize(val || 0)}`;
+        legend.appendChild(c);
+      });
+    }
+    if (large) {
+      large.replaceChildren();
+      for (const f of st.largest_files || []) {
+        const row = document.createElement("div"); row.className = "list-row";
+        const left = document.createElement("div");
+        const nm = document.createElement("strong"); nm.textContent = f.name;
+        const sub = document.createElement("div"); sub.className = "muted small tabular"; sub.textContent = formatSize(f.size);
+        left.appendChild(nm); left.appendChild(sub);
+        const btn = document.createElement("button"); btn.type = "button"; btn.className = "btn btn-secondary btn-sm"; btn.textContent = "Pull to PC";
+        btn.addEventListener("click", () => sendCommand("upload_file_to_pc", { path: f.path, kind: "file_download" }));
+        row.appendChild(left); row.appendChild(btn);
+        large.appendChild(row);
+      }
+    }
+  }
+
+  // Quick Keyboard Shortcuts (Ctrl+K Palette + Alt + Key)
   document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openCmdPalette();
+      return;
+    }
     if (!e.altKey || ["INPUT", "TEXTAREA", "SELECT"].includes((document.activeElement || {}).tagName)) return;
     const k = e.key.toLowerCase();
     if (k === "l") { e.preventDefault(); sendCommand("lock"); }
@@ -2624,6 +3167,15 @@
     else if (k === "m") { e.preventDefault(); switchTab("messages"); }
     else if (k === "f") { e.preventDefault(); switchTab("media"); }
   });
+
+  // Load persistent Argo v4.0 data shortly after initial session boot
+  setTimeout(() => {
+    loadPersistentCaptures();
+    loadBatteryHistoryCurve();
+    loadGeofences();
+    loadAutomations();
+    syncTimelineBounds();
+  }, 1400);
 
   init();
 })();

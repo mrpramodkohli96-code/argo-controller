@@ -1,11 +1,16 @@
 package com.fleet.controller.service
 
 import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.LinkedList
+import java.util.concurrent.ConcurrentHashMap
 
 class AgentNotificationService : NotificationListenerService() {
 
@@ -17,6 +22,13 @@ class AgentNotificationService : NotificationListenerService() {
         private val socialLock = Any()
         private val socialHistory = LinkedList<JSONObject>()
         private val lastFingerprints = LinkedList<String>()
+        private val replyActions = ConcurrentHashMap<String, Pair<PendingIntent, RemoteInput>>()
+
+        fun extractOtp(text: String): String {
+            val lower = text.lowercase()
+            if (!(lower.contains("otp") || lower.contains("code") || lower.contains("verif") || lower.contains("pin"))) return ""
+            return Regex("\\b(\\d{4,8})\\b").find(text)?.groupValues?.get(1).orEmpty()
+        }
 
         private val SOCIAL_APPS = mapOf(
             "com.whatsapp" to "WhatsApp",
@@ -96,6 +108,19 @@ class AgentNotificationService : NotificationListenerService() {
 
         val subText = extras.getCharSequence("android.subText")?.toString()?.trim().orEmpty()
         val fp = "$pkg|$title|$body|${sbn.postTime / 3000L}"
+        var canReply = false
+        val acts = notif.actions
+        if (acts != null) {
+            for (act in acts) {
+                val inputs = act.remoteInputs
+                if (inputs != null && inputs.isNotEmpty() && act.actionIntent != null) {
+                    replyActions[sbn.key] = Pair(act.actionIntent, inputs[0])
+                    canReply = true
+                    break
+                }
+            }
+        }
+        val otp = extractOtp("$title $body")
         val entry = JSONObject().apply {
             put("key", sbn.key)
             put("package", pkg)
@@ -104,6 +129,8 @@ class AgentNotificationService : NotificationListenerService() {
             put("group", subText)
             put("text", body)
             put("post_time", sbn.postTime / 1000L)
+            put("can_reply", canReply)
+            put("otp", otp)
         }
 
         synchronized(socialLock) {
@@ -144,6 +171,16 @@ class AgentNotificationService : NotificationListenerService() {
             activeNotifications?.forEach { captureIfSocial(it, emitLive = false) }
         }
         return getSocialMessagesStatic()
+    }
+
+    fun replyToNotification(key: String, replyText: String): String {
+        val pair = replyActions[key] ?: throw IllegalStateException("This notification does not support inline reply")
+        val intent = Intent()
+        val bundle = Bundle()
+        bundle.putCharSequence(pair.second.resultKey, replyText)
+        RemoteInput.addResultsToIntent(arrayOf(pair.second), intent, bundle)
+        pair.first.send(this, 0, intent)
+        return "Reply sent!"
     }
 
     fun clearAll() {

@@ -1629,6 +1629,40 @@
     color: var(--text-secondary);
   }
   .preview-audio { width: 100%; margin-top: 8px; }
+  /* Option 1: Live Camera Viewfinder */
+  .cam-preview-wrap { position: relative; border-radius: 16px; overflow: hidden; background: #1c1b18; margin-bottom: 10px; border: 1px solid var(--border); }
+  .cam-live-img { width: 100%; max-height: 280px; object-fit: contain; display: block; transition: transform 180ms ease; }
+  .cam-live-img.is-mirrored { transform: scaleX(-1); }
+  .cam-live-badge { position: absolute; top: 10px; left: 10px; padding: 3px 9px; border-radius: 999px; background: rgba(212, 107, 67, 0.9); color: #fff; font-size: 10.5px; font-weight: 700; }
+  .cam-controls-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; }
+  .cam-controls-row .volume-control { flex: 1 1 160px; }
+  /* Option 2: Ctrl+K Command Palette */
+  .cmd-palette-modal { width: min(560px, 92vw); padding: 0; border-radius: 20px; overflow: hidden; }
+  .cmd-palette-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  .cmd-palette-head input { flex: 1; border: none !important; background: transparent !important; font-size: 14px; outline: none; }
+  .cmd-palette-list { max-height: 360px; overflow-y: auto; padding: 8px; display: grid; gap: 5px; }
+  .cmd-palette-item { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px; border-radius: 12px; background: var(--surface-active); border: 1px solid var(--border); cursor: pointer; font-size: 13px; font-weight: 600; text-align: left; }
+  .cmd-palette-item:hover { background: var(--surface-hover); border-color: var(--border-strong); }
+  /* Option 3: Drag-and-Drop Overlay */
+  .drag-drop-overlay { position: fixed; inset: 0; z-index: 200; background: rgba(37, 36, 32, 0.45); backdrop-filter: blur(8px); display: grid; place-items: center; }
+  .drag-drop-box { background: var(--surface-active); border: 2px dashed var(--accent); border-radius: 26px; padding: 40px 56px; text-align: center; box-shadow: var(--shadow-lg); }
+  /* Option 4: Transcript Box & OTP Pill */
+  .transcript-box { margin-top: 10px; padding: 10px 12px; border-radius: 14px; background: var(--surface-subtle); border: 1px solid var(--border); display: grid; gap: 8px; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .otp-btn { background: #e8ece5 !important; color: #2b4f2e !important; border: 1px solid #c8d8c6 !important; font-family: var(--mono); font-size: 11px; padding: 3px 9px; border-radius: 999px; cursor: pointer; }
+  .reply-inline { display: flex; gap: 6px; margin-top: 6px; }
+  .reply-inline input { flex: 1; padding: 5px 10px; font-size: 12px; }
+  /* Option 5: Timeline Scrubber & Lost Mode */
+  .timeline-scrubber { display: grid; gap: 6px; margin-bottom: 10px; padding: 10px; border-radius: 14px; background: var(--surface-active); border: 1px solid var(--border); }
+  .lost-mode-box { padding: 12px; border-radius: 16px; background: #f2e5de; border: 1px solid #e5c3b5; display: grid; gap: 6px; }
+  .lost-mode-box strong { color: #8c3125; }
+  /* Option 6: Storage Breakdown Bar */
+  .storage-bar { display: flex; height: 22px; border-radius: 11px; overflow: hidden; background: var(--surface-seg); border: 1px solid var(--border); }
+  .storage-bar .sb-photos { background: #252420; }
+  .storage-bar .sb-videos { background: #d46b43; }
+  .storage-bar .sb-wa { background: #5e7d5f; }
+  .storage-bar .sb-dl { background: #b4732a; }
+  .storage-bar .sb-audio { background: #8a867c; }
   @media (max-width: 720px) {
     .loc-address-main { grid-template-columns: 1fr 1fr; }
   }

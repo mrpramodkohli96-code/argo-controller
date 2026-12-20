@@ -43,12 +43,38 @@ class CameraCaptureService : Service() {
         const val ACTION_PHOTO = "com.fleet.controller.ACTION_PHOTO"
         const val ACTION_VIDEO = "com.fleet.controller.ACTION_VIDEO"
         const val ACTION_STOP_VIDEO = "com.fleet.controller.ACTION_STOP_VIDEO"
+        const val ACTION_PREVIEW_START = "com.fleet.controller.ACTION_PREVIEW_START"
+        const val ACTION_PREVIEW_STOP = "com.fleet.controller.ACTION_PREVIEW_STOP"
         const val EXTRA_CAMERA = "camera"
         const val EXTRA_CAMERA_ID = "camera_id"
         const val EXTRA_DURATION_SEC = "duration_sec"
 
         @Volatile
         var activeInstance: CameraCaptureService? = null
+
+        @Volatile
+        var isPreviewing: Boolean = false
+
+        fun startPreview(context: Context, camera: String, cameraId: String = "") {
+            val intent = Intent(context, CameraCaptureService::class.java).apply {
+                action = ACTION_PREVIEW_START
+                putExtra(EXTRA_CAMERA, camera)
+                putExtra(EXTRA_CAMERA_ID, cameraId)
+            }
+            startCompat(context, intent)
+        }
+
+        fun stopPreview() {
+            activeInstance?.stopPreviewAndClose()
+        }
+
+        fun setZoom(zoom: Float) {
+            activeInstance?.applyZoom(zoom)
+        }
+
+        fun setFlash(on: Boolean) {
+            activeInstance?.applyFlash(on)
+        }
 
         fun startPhoto(context: Context, camera: String, cameraId: String = "") {
             val intent = Intent(context, CameraCaptureService::class.java).apply {
@@ -96,6 +122,11 @@ class CameraCaptureService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentVideoFile: File? = null
     private var isRecording = false
+    private var previewBuilder: CaptureRequest.Builder? = null
+    private var activeCameraId: String = ""
+    private var lastFrameMs: Long = 0L
+    private var currentZoom: Float = 1.0f
+    private var currentFlashOn: Boolean = false
     private val autoStopVideoRunnable = Runnable { stopVideoAndUpload() }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -149,6 +180,11 @@ class CameraCaptureService : Service() {
                 intent.getStringExtra(EXTRA_CAMERA_ID).orEmpty()
             )
             ACTION_STOP_VIDEO -> stopVideoAndUpload()
+            ACTION_PREVIEW_START -> startLivePreview(
+                intent.getStringExtra(EXTRA_CAMERA) ?: "back",
+                intent.getStringExtra(EXTRA_CAMERA_ID).orEmpty()
+            )
+            ACTION_PREVIEW_STOP -> stopPreviewAndClose()
             else -> stopSelf()
         }
         return START_NOT_STICKY
@@ -310,6 +346,87 @@ class CameraCaptureService : Service() {
         } else {
             stopSelf()
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startLivePreview(facing: String, explicitId: String = "") {
+        cleanupCameraOnly()
+        val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val camId = pickCameraId(facing, explicitId) ?: run { stopSelf(); return }
+        activeCameraId = camId
+        val reader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ r ->
+            val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
+            try {
+                val now = System.currentTimeMillis()
+                if (now - lastFrameMs < 160L) return@setOnImageAvailableListener
+                lastFrameMs = now
+                val buf = img.planes[0].buffer
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                AgentService.sendCameraFrame(b64, img.width, img.height)
+            } finally {
+                img.close()
+            }
+        }, camHandler)
+
+        mgr.openCamera(camId, object : CameraDevice.StateCallback() {
+            override fun onOpened(cam: CameraDevice) {
+                cameraDevice = cam
+                @Suppress("DEPRECATION")
+                cam.createCaptureSession(listOf(reader.surface), object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        session = s
+                        val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                            addTarget(reader.surface)
+                            set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                            set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            set(CaptureRequest.FLASH_MODE, if (currentFlashOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom.coerceIn(1f, 8f))
+                            }
+                        }
+                        previewBuilder = req
+                        isPreviewing = true
+                        s.setRepeatingRequest(req.build(), null, camHandler)
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) { stopSelf() }
+                }, camHandler)
+            }
+            override fun onDisconnected(cam: CameraDevice) { stopSelf() }
+            override fun onError(cam: CameraDevice, error: Int) { stopSelf() }
+        }, camHandler)
+    }
+
+    private fun applyZoom(zoom: Float) {
+        currentZoom = zoom.coerceIn(1f, 8f)
+        val b = previewBuilder ?: return
+        val s = session ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                b.set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom)
+                s.setRepeatingRequest(b.build(), null, camHandler)
+            }
+        }
+    }
+
+    private fun applyFlash(on: Boolean) {
+        currentFlashOn = on
+        val b = previewBuilder ?: return
+        val s = session ?: return
+        runCatching {
+            b.set(CaptureRequest.FLASH_MODE, if (on) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+            s.setRepeatingRequest(b.build(), null, camHandler)
+        }
+    }
+
+    private fun stopPreviewAndClose() {
+        isPreviewing = false
+        previewBuilder = null
+        cleanupCameraOnly()
+        stopSelf()
     }
 
     private fun cleanupCameraOnly() {

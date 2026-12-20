@@ -100,6 +100,68 @@ class Database:
 
                 CREATE INDEX IF NOT EXISTS idx_audit_device_time
                     ON audit_logs(device_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS telemetry_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT NOT NULL,
+                    battery INTEGER DEFAULT -1,
+                    temp_c REAL DEFAULT 0,
+                    voltage_mv INTEGER DEFAULT 0,
+                    charging INTEGER DEFAULT 0,
+                    ram_free_gb REAL DEFAULT 0,
+                    recorded_at INTEGER NOT NULL,
+                    FOREIGN KEY (device_id) REFERENCES devices(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_tel_device_time
+                    ON telemetry_history(device_id, recorded_at DESC);
+
+                CREATE TABLE IF NOT EXISTS geofences (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    lat REAL NOT NULL,
+                    lon REAL NOT NULL,
+                    radius_m REAL NOT NULL DEFAULT 250,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    auto_silent INTEGER NOT NULL DEFAULT 0,
+                    last_state TEXT NOT NULL DEFAULT 'unknown',
+                    created_at INTEGER NOT NULL,
+                    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS automations (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL,
+                    trigger_value TEXT NOT NULL DEFAULT '',
+                    action_type TEXT NOT NULL,
+                    action_value TEXT NOT NULL DEFAULT '',
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    last_triggered INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS captures (
+                    id TEXT PRIMARY KEY,
+                    owner_id TEXT NOT NULL,
+                    device_id TEXT NOT NULL,
+                    transfer_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    filename TEXT NOT NULL,
+                    mime TEXT NOT NULL,
+                    size INTEGER NOT NULL DEFAULT 0,
+                    saved_path TEXT NOT NULL DEFAULT '',
+                    transcript TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_captures_device_time
+                    ON captures(device_id, created_at DESC);
                 """
             )
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
@@ -419,6 +481,156 @@ class Database:
                     d["payload"] = {}
                 result.append(d)
             return result
+
+    def record_telemetry_point(self, device_id: str, telemetry: dict[str, Any]) -> None:
+        now = int(time.time())
+        bat = int(telemetry.get("battery") if telemetry.get("battery") is not None else -1)
+        if bat < 0:
+            return
+        with self._lock, self._connect() as conn:
+            last = conn.execute(
+                "SELECT recorded_at FROM telemetry_history WHERE device_id = ? ORDER BY id DESC LIMIT 1",
+                (device_id,),
+            ).fetchone()
+            if last and (now - int(last["recorded_at"])) < 55:
+                return
+            conn.execute(
+                """
+                INSERT INTO telemetry_history (device_id, battery, temp_c, voltage_mv, charging, ram_free_gb, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    device_id,
+                    bat,
+                    float(telemetry.get("battery_temp_c") or 0.0),
+                    int(telemetry.get("battery_voltage_mv") or 0),
+                    1 if telemetry.get("charging") else 0,
+                    float(telemetry.get("ram_free_gb") or 0.0),
+                    now,
+                ),
+            )
+            cutoff = now - 7 * 86400
+            conn.execute("DELETE FROM telemetry_history WHERE device_id = ? AND recorded_at < ?", (device_id, cutoff))
+
+    def get_telemetry_history(self, device_id: str, hours: int = 24, limit: int = 240) -> list[dict[str, Any]]:
+        since = int(time.time()) - max(1, hours) * 3600
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT battery, temp_c, voltage_mv, charging, ram_free_gb, recorded_at
+                FROM telemetry_history
+                WHERE device_id = ? AND recorded_at >= ?
+                ORDER BY recorded_at ASC
+                LIMIT ?
+                """,
+                (device_id, since, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ---- Geofences ----
+    def list_geofences(self, owner_id: str, device_id: str | None = None) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if device_id:
+                rows = conn.execute(
+                    "SELECT * FROM geofences WHERE owner_id = ? AND device_id = ? ORDER BY created_at DESC",
+                    (owner_id, device_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM geofences WHERE owner_id = ? ORDER BY created_at DESC",
+                    (owner_id,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_geofence(self, owner_id: str, device_id: str, name: str, lat: float, lon: float, radius_m: float = 250.0, auto_silent: bool = False) -> dict[str, Any]:
+        gid = str(uuid.uuid4())
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO geofences (id, owner_id, device_id, name, lat, lon, radius_m, enabled, auto_silent, last_state, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, 'unknown', ?)",
+                (gid, owner_id, device_id, name.strip(), float(lat), float(lon), max(30.0, float(radius_m)), 1 if auto_silent else 0, now),
+            )
+            return dict(conn.execute("SELECT * FROM geofences WHERE id = ?", (gid,)).fetchone())
+
+    def update_geofence(self, owner_id: str, gid: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"name", "radius_m", "enabled", "auto_silent", "last_state"}
+        fields = {k: v for k, v in updates.items() if k in allowed}
+        if not fields:
+            return None
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [gid, owner_id]
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE geofences SET {sets} WHERE id = ? AND owner_id = ?", vals)
+            row = conn.execute("SELECT * FROM geofences WHERE id = ? AND owner_id = ?", (gid, owner_id)).fetchone()
+            return dict(row) if row else None
+
+    def delete_geofence(self, owner_id: str, gid: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM geofences WHERE id = ? AND owner_id = ?", (gid, owner_id))
+
+    # ---- Automations ----
+    def list_automations(self, owner_id: str) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM automations WHERE owner_id = ? ORDER BY created_at DESC", (owner_id,)).fetchall()
+            return [dict(r) for r in rows]
+
+    def create_automation(self, owner_id: str, name: str, trigger_type: str, trigger_value: str, action_type: str, action_value: str = "") -> dict[str, Any]:
+        aid = str(uuid.uuid4())
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO automations (id, owner_id, name, trigger_type, trigger_value, action_type, action_value, enabled, last_triggered, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)",
+                (aid, owner_id, name.strip(), trigger_type.strip(), str(trigger_value), action_type.strip(), str(action_value), now),
+            )
+            return dict(conn.execute("SELECT * FROM automations WHERE id = ?", (aid,)).fetchone())
+
+    def update_automation(self, owner_id: str, aid: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {"name", "enabled", "trigger_value", "action_value", "last_triggered"}
+        fields = {k: v for k, v in updates.items() if k in allowed}
+        if not fields:
+            return None
+        sets = ", ".join(f"{k} = ?" for k in fields)
+        vals = list(fields.values()) + [aid, owner_id]
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE automations SET {sets} WHERE id = ? AND owner_id = ?", vals)
+            row = conn.execute("SELECT * FROM automations WHERE id = ? AND owner_id = ?", (aid, owner_id)).fetchone()
+            return dict(row) if row else None
+
+    def delete_automation(self, owner_id: str, aid: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM automations WHERE id = ? AND owner_id = ?", (aid, owner_id))
+
+    # ---- Persistent Captures ----
+    def add_capture(self, owner_id: str, device_id: str, transfer_id: str, kind: str, filename: str, mime: str, size: int, saved_path: str = "", transcript: str = "") -> dict[str, Any]:
+        cid = str(uuid.uuid4())
+        now = int(time.time())
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "INSERT INTO captures (id, owner_id, device_id, transfer_id, kind, filename, mime, size, saved_path, transcript, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, owner_id, device_id, transfer_id, kind, filename, mime, int(size), saved_path, transcript, now),
+            )
+            return dict(conn.execute("SELECT * FROM captures WHERE id = ?", (cid,)).fetchone())
+
+    def list_captures(self, owner_id: str, device_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            if device_id:
+                rows = conn.execute(
+                    "SELECT * FROM captures WHERE owner_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (owner_id, device_id, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM captures WHERE owner_id = ? ORDER BY created_at DESC LIMIT ?",
+                    (owner_id, limit),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_capture_transcript(self, owner_id: str, transfer_id: str, transcript: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE captures SET transcript = ? WHERE owner_id = ? AND transfer_id = ?",
+                (transcript, owner_id, transfer_id),
+            )
 
     @staticmethod
     def _format_device(row: sqlite3.Row) -> dict[str, Any]:

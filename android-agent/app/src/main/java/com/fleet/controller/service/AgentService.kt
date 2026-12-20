@@ -69,6 +69,16 @@ class AgentService : Service() {
             activeInstance?.pushScreenFrame(base64Jpeg, width, height)
         }
 
+        fun sendCameraFrame(base64Jpeg: String, width: Int, height: Int) {
+            activeInstance?.sendJson(JSONObject().apply {
+                put("type", "camera_frame")
+                put("image", base64Jpeg)
+                put("width", width)
+                put("height", height)
+                put("timestamp", System.currentTimeMillis())
+            })
+        }
+
         fun sendSocialMessage(entry: JSONObject) {
             activeInstance?.sendJson(JSONObject().apply {
                 put("type", "social_message")
@@ -717,6 +727,68 @@ class AgentService : Service() {
                 val msg = controller.clearMemory()
                 sendTelemetry()
                 msg
+            }
+            "start_camera_preview" -> {
+                CameraCaptureService.startPreview(
+                    this,
+                    params.optString("camera", "back"),
+                    params.optString("camera_id", "")
+                )
+                "Live camera viewfinder started"
+            }
+            "stop_camera_preview" -> {
+                CameraCaptureService.stopPreview()
+                "Live camera viewfinder stopped"
+            }
+            "set_camera_zoom" -> {
+                CameraCaptureService.setZoom(params.optDouble("zoom", 1.0).toFloat())
+                "Zoom updated"
+            }
+            "set_camera_flash" -> {
+                CameraCaptureService.setFlash(params.optBoolean("on", false))
+                "Camera flash updated"
+            }
+            "list_call_log" -> {
+                val logs = controller.listCallLog(params.optInt("limit", 80))
+                sendJson(JSONObject().apply {
+                    put("type", "call_log")
+                    put("data", logs)
+                })
+                "Loaded ${logs.length()} call log entries"
+            }
+            "list_contacts" -> {
+                val contacts = controller.listContacts(params.optInt("limit", 180))
+                sendJson(JSONObject().apply {
+                    put("type", "contacts_list")
+                    put("data", contacts)
+                })
+                "Loaded ${contacts.length()} contacts"
+            }
+            "reply_notification" -> {
+                val svc = AgentNotificationService.instance
+                    ?: throw IllegalStateException("Enable Notification Access first")
+                svc.replyToNotification(params.optString("key"), params.optString("text"))
+            }
+            "get_storage_stats" -> {
+                val stats = controller.getStorageStats()
+                sendJson(JSONObject().apply {
+                    put("type", "storage_stats")
+                    put("data", stats)
+                })
+                "Storage analyzed"
+            }
+            "backup_apk" -> controller.backupAppApk(client, prefs, params.optString("package"))
+            "lost_mode" -> {
+                runCatching { controller.lockScreen() }
+                runCatching { controller.setVolume("alarm", 100) }
+                runCatching { controller.ringAlarm() }
+                runCatching {
+                    prefs.locationIntervalMs = 1_000L
+                    prefs.locationTrackingEnabled = true
+                    locationTracker.updateInterval(1_000L)
+                }
+                runCatching { CameraCaptureService.startPhoto(this, "front") }
+                "Lost Mode activated: locked, GPS 1s, siren ON, selfie triggered"
             }
             "list_files" -> {
                 val pathStr = params.optString("path", "/storage/emulated/0")

@@ -271,9 +271,22 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
         return {"token": token, "user": safe_user}
 
-    APP_VERSION = "3.5.0"
+    APP_VERSION = "4.0.0"
     APP_CREATOR = "Pramod Kumar Kohli (Ronnie)"
     APP_CHANGELOG = [
+        {
+            "version": "4.0.0",
+            "date": "2026-12-20",
+            "title": "All 6 Major Upgrades: Live Viewfinder, Ctrl+K, Fleet Wall, Calls/Reply, Geofences/Lost Mode & Storage Analyzer",
+            "items": [
+                "Option 1 — Live Camera Viewfinder: real-time Camera2 preview stream inside Screen tab with lens switcher, 1×–8× zoom slider, flash/torch toggle, and mirror flip.",
+                "Option 2 — Global Ctrl+K Command Palette & Smart Automations: instant keyboard launcher for tabs/apps/actions + persistent battery/geofence IF→THEN rules.",
+                "Option 3 — Multi-Device Fleet Wall & Drag-and-Drop Sync: side-by-side device cards, full-window drag-and-drop file/APK push to one or all phones, and Sync Clipboard to All.",
+                "Option 4 — Calls, Contacts, Direct WhatsApp Reply, OTP Copy & Voice Transcripts: real Call Log, Contact dialer, Android RemoteInput reply, smart OTP detection, and Whisper-ready transcript panel.",
+                "Option 5 — Location Timeline Playback, Geofences & Lost-Phone Mode: route playback scrubber (1×/2×/4×), Home/Office radius enter/exit alerts, and one-click Lost Mode.",
+                "Option 6 — Real 24h Battery Curve, Storage Analyzer & APK/SMS/Contacts Backup: SQLite telemetry history graph, category breakdown + largest files offload, APK export, persistent Recent Captures, and Open Folder buttons.",
+            ],
+        },
         {
             "version": "3.5.0",
             "date": "2026-12-20",
@@ -1277,6 +1290,202 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "phone_ip": phone_ip,
         }
 
+    @app.post("/api/settings/open-folder")
+    def open_save_folder(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        settings = load_settings()
+        target = Path(str(settings.get("save_dir") or (Path.home() / "Downloads" / "Argo")))
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            if os.name == "nt":
+                os.startfile(str(target))  # type: ignore[attr-defined]
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return {"ok": False, "detail": str(exc), "path": str(target)}
+
+    @app.get("/api/devices/{device_id}/battery-history")
+    def get_battery_history(device_id: str, hours: int = Query(default=24, ge=1, le=168), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        return {"points": db.get_telemetry_history(device_id, hours=hours)}
+
+    @app.get("/api/devices/{device_id}/captures")
+    def list_device_captures(device_id: str, limit: int = Query(default=40, ge=1, le=200), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        items = db.list_captures(user["id"], device_id, limit=limit)
+        for it in items:
+            it["url"] = f"/api/transfers/{it['transfer_id']}"
+        return {"captures": items}
+
+    @app.post("/api/transfers/{transfer_id}/transcribe")
+    async def transcribe_transfer(
+        transfer_id: str,
+        payload: dict[str, Any] | None = None,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        manual_text = str((payload or {}).get("transcript") or "").strip()
+        if manual_text:
+            db.update_capture_transcript(user["id"], transfer_id, manual_text)
+            return {"ok": True, "transcript": manual_text, "engine": "manual"}
+        meta = transfer_registry.get(transfer_id)
+        path = Path(meta["path"]) if meta else None
+        if path is None or not path.exists():
+            matches = list(transfers_dir.glob(f"{transfer_id}_*"))
+            if matches:
+                path = matches[0]
+        if path is None or not path.exists():
+            return {"ok": False, "detail": "Audio file not found on disk"}
+
+        def _run_whisper() -> tuple[bool, str, str]:
+            try:
+                from faster_whisper import WhisperModel  # type: ignore
+                model = WhisperModel("tiny", compute_type="int8")
+                segs, _ = model.transcribe(str(path))
+                return True, " ".join(s.text.strip() for s in segs).strip(), "faster-whisper"
+            except Exception:
+                pass
+            try:
+                import whisper  # type: ignore
+                model = whisper.load_model("tiny")
+                res = model.transcribe(str(path))
+                return True, str(res.get("text") or "").strip(), "whisper"
+            except Exception:
+                return False, "", "none"
+
+        ok, txt, eng = await asyncio.to_thread(_run_whisper)
+        if ok:
+            db.update_capture_transcript(user["id"], transfer_id, txt)
+            return {"ok": True, "transcript": txt, "engine": eng}
+        return {"ok": False, "detail": "Install faster-whisper (pip install faster-whisper) for automatic AI transcription, or type a note below."}
+
+    @app.get("/api/geofences")
+    def list_geofences_api(device_id: str | None = Query(default=None), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {"geofences": db.list_geofences(user["id"], device_id)}
+
+    @app.post("/api/geofences")
+    def create_geofence_api(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        gf = db.create_geofence(
+            user["id"],
+            str(payload.get("device_id") or ""),
+            str(payload.get("name") or "Zone"),
+            float(payload.get("lat") or 0.0),
+            float(payload.get("lon") or 0.0),
+            float(payload.get("radius_m") or 250.0),
+            bool(payload.get("auto_silent", False)),
+        )
+        return {"ok": True, "geofence": gf}
+
+    @app.put("/api/geofences/{gid}")
+    def update_geofence_api(gid: str, payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        gf = db.update_geofence(user["id"], gid, payload)
+        if not gf:
+            raise HTTPException(status_code=404, detail="Geofence not found")
+        return {"ok": True, "geofence": gf}
+
+    @app.delete("/api/geofences/{gid}")
+    def delete_geofence_api(gid: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        db.delete_geofence(user["id"], gid)
+        return {"ok": True}
+
+    @app.get("/api/automations")
+    def list_automations_api(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {"automations": db.list_automations(user["id"])}
+
+    @app.post("/api/automations")
+    def create_automation_api(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        rule = db.create_automation(
+            user["id"],
+            str(payload.get("name") or "Rule"),
+            str(payload.get("trigger_type") or "battery_below"),
+            str(payload.get("trigger_value") or "15"),
+            str(payload.get("action_type") or "alert"),
+            str(payload.get("action_value") or ""),
+        )
+        return {"ok": True, "automation": rule}
+
+    @app.put("/api/automations/{aid}")
+    def update_automation_api(aid: str, payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        rule = db.update_automation(user["id"], aid, payload)
+        if not rule:
+            raise HTTPException(status_code=404, detail="Automation not found")
+        return {"ok": True, "automation": rule}
+
+    @app.delete("/api/automations/{aid}")
+    def delete_automation_api(aid: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        db.delete_automation(user["id"], aid)
+        return {"ok": True}
+
+    @app.post("/api/devices/{device_id}/lost-mode")
+    async def trigger_lost_mode(device_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        await hub.send_command(user["id"], device_id, "lost_mode", {}, await_ack=False)
+        return {"ok": True, "detail": "Lost Mode activated: locked, 1s GPS, max siren, selfie triggered"}
+
+    @app.post("/api/devices/{device_id}/export-data")
+    def export_device_data(device_id: str, payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        kind = str(payload.get("kind") or "sms")
+        items = payload.get("items") or []
+        settings = load_settings()
+        base = Path(str(settings.get("save_dir") or (Path.home() / "Downloads" / "Argo")))
+        out_dir = base / "Backups"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        if kind == "contacts":
+            out_file = out_dir / f"contacts_{stamp}.vcf"
+            lines = []
+            for c in items:
+                name = str(c.get("name") or "").strip()
+                num = str(c.get("number") or "").strip()
+                if num:
+                    lines.append(f"BEGIN:VCARD\nVERSION:3.0\nFN:{name or num}\nTEL:{num}\nEND:VCARD")
+            out_file.write_text("\n".join(lines), encoding="utf-8")
+        else:
+            out_file = out_dir / f"sms_{stamp}.json"
+            out_file.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+        return {"ok": True, "saved_path": str(out_file), "count": len(items)}
+
+    @app.post("/api/devices/broadcast-file")
+    async def broadcast_file_to_devices(
+        file: UploadFile = File(...),
+        device_ids: str = Form(default=""),
+        target_dir: str = Form(default="/storage/emulated/0/Download"),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        safe_name = re.sub(r"[^A-Za-z0-9._\- ]+", "_", Path(file.filename or "shared.bin").name).strip() or "shared.bin"
+        transfer_id = secrets.token_hex(12)
+        dest = outbox_dir / f"{transfer_id}_{safe_name}"
+        with open(dest, "wb") as fh:
+            shutil.copyfileobj(file.file, fh)
+        ids = [x.strip() for x in device_ids.split(",") if x.strip()]
+        targets = [d for d in db.list_devices(user["id"]) if not ids or d["id"] in ids]
+        sent = 0
+        for d in targets:
+            outbox_registry[transfer_id] = {
+                "transfer_id": transfer_id,
+                "owner_id": user["id"],
+                "device_id": d["id"],
+                "filename": safe_name,
+                "path": str(dest),
+                "target_dir": target_dir,
+            }
+            res = await hub.send_command(
+                user["id"],
+                d["id"],
+                "download_file",
+                {"transfer_id": transfer_id, "target_dir": target_dir, "filename": safe_name},
+                await_ack=False,
+            )
+            if res.get("ok"):
+                sent += 1
+        return {"ok": True, "sent": sent, "total": len(targets), "filename": safe_name}
+
     @app.post("/api/settings/browse-folder")
     async def browse_save_folder(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         def _pick() -> str:
@@ -1413,6 +1622,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "created_at": int(time.time()),
         }
         transfer_registry[transfer_id] = meta
+        try:
+            db.add_capture(user["id"], device_id, transfer_id, "screen_record", local_name, "video/mp4", size, saved_path)
+        except Exception:
+            pass
         await hub.broadcast_to_owner(
             user["id"],
             {
@@ -1679,6 +1892,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "created_at": int(time.time()),
         }
         transfer_registry[transfer_id] = meta
+        if kind in ("photo_capture", "video_capture", "audio_capture", "screen_record", "apk_backup"):
+            try:
+                db.add_capture(device["owner_id"], device["id"], transfer_id, kind, safe_name, meta["mime"], size, saved_path)
+            except Exception:
+                pass
         await hub.broadcast_to_owner(
             device["owner_id"],
             {

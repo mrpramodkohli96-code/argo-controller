@@ -1053,4 +1053,157 @@ class DeviceController(private val context: Context) {
         val freedMb = (afterMb - beforeMb).coerceAtLeast(0L)
         return "Memory cleared (${killed} apps trimmed, +${freedMb} MB free — ${afterMb} MB avail)"
     }
+
+    fun listCallLog(limit: Int = 80): JSONArray {
+        val out = JSONArray()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            return out
+        }
+        runCatching {
+            val cols = arrayOf(
+                android.provider.CallLog.Calls._ID,
+                android.provider.CallLog.Calls.NUMBER,
+                android.provider.CallLog.Calls.CACHED_NAME,
+                android.provider.CallLog.Calls.TYPE,
+                android.provider.CallLog.Calls.DATE,
+                android.provider.CallLog.Calls.DURATION
+            )
+            context.contentResolver.query(
+                android.provider.CallLog.Calls.CONTENT_URI,
+                cols, null, null,
+                "${android.provider.CallLog.Calls.DATE} DESC"
+            )?.use { c ->
+                var n = 0
+                while (c.moveToNext() && n < limit) {
+                    val tCode = c.getInt(3)
+                    val typeStr = when (tCode) {
+                        android.provider.CallLog.Calls.INCOMING_TYPE -> "incoming"
+                        android.provider.CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+                        android.provider.CallLog.Calls.MISSED_TYPE -> "missed"
+                        android.provider.CallLog.Calls.REJECTED_TYPE -> "rejected"
+                        else -> "other"
+                    }
+                    out.put(JSONObject().apply {
+                        put("id", c.getString(0).orEmpty())
+                        put("number", c.getString(1).orEmpty())
+                        put("name", c.getString(2).orEmpty())
+                        put("type", typeStr)
+                        put("date", c.getLong(4) / 1000L)
+                        put("duration_sec", c.getLong(5))
+                    })
+                    n++
+                }
+            }
+        }
+        return out
+    }
+
+    fun listContacts(limit: Int = 150): JSONArray {
+        val out = JSONArray()
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return out
+        }
+        val seen = HashSet<String>()
+        runCatching {
+            val cols = arrayOf(
+                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            context.contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                cols, null, null,
+                "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
+            )?.use { c ->
+                while (c.moveToNext() && out.length() < limit) {
+                    val name = c.getString(0).orEmpty().trim()
+                    val num = c.getString(1).orEmpty().trim()
+                    val key = "$name|${num.replace(" ", "")}"
+                    if (num.isNotBlank() && seen.add(key)) {
+                        out.put(JSONObject().apply {
+                            put("name", name.ifBlank { num })
+                            put("number", num)
+                        })
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    fun getStorageStats(): JSONObject {
+        val stat = runCatching { android.os.StatFs(Environment.getDataDirectory().path) }.getOrNull()
+        val total = stat?.totalBytes ?: 0L
+        val free = stat?.availableBytes ?: 0L
+        val used = (total - free).coerceAtLeast(0L)
+
+        fun dirSize(dir: File, maxFiles: Int = 4000): Long {
+            if (!dir.exists() || !dir.isDirectory) return 0L
+            var sum = 0L
+            var count = 0
+            val stack = ArrayDeque<File>()
+            stack.add(dir)
+            while (stack.isNotEmpty() && count < maxFiles) {
+                val cur = stack.removeLast()
+                val kids = runCatching { cur.listFiles() }.getOrNull() ?: continue
+                for (f in kids) {
+                    if (count >= maxFiles) break
+                    if (f.isDirectory) stack.add(f) else { sum += f.length(); count++ }
+                }
+            }
+            return sum
+        }
+
+        val root = Environment.getExternalStorageDirectory()
+        val photosBytes = dirSize(File(root, "DCIM")) + dirSize(File(root, "Pictures"))
+        val videosBytes = dirSize(File(root, "Movies"))
+        val downloadsBytes = dirSize(File(root, "Download"))
+        val audioBytes = dirSize(File(root, "Music")) + dirSize(File(root, "Recordings"))
+        val waBytes = dirSize(File(root, "Android/media/com.whatsapp"))
+
+        val largeList = mutableListOf<Triple<String, Long, String>>()
+        fun scanLarge(dir: File, depth: Int) {
+            if (depth > 3 || !dir.exists() || !dir.isDirectory) return
+            val kids = runCatching { dir.listFiles() }.getOrNull() ?: return
+            for (f in kids) {
+                if (f.isDirectory && !f.name.startsWith(".")) scanLarge(f, depth + 1)
+                else if (f.isFile && f.length() >= 8L * 1024L * 1024L) {
+                    largeList.add(Triple(f.name, f.length(), f.absolutePath))
+                }
+            }
+        }
+        listOf("DCIM", "Movies", "Download", "Pictures").forEach { scanLarge(File(root, it), 0) }
+        val topLarge = JSONArray()
+        largeList.sortedByDescending { it.second }.take(12).forEach { (n, sz, p) ->
+            topLarge.put(JSONObject().apply {
+                put("name", n)
+                put("size", sz)
+                put("path", p)
+            })
+        }
+
+        return JSONObject().apply {
+            put("total_bytes", total)
+            put("used_bytes", used)
+            put("free_bytes", free)
+            put("photos_bytes", photosBytes)
+            put("videos_bytes", videosBytes)
+            put("downloads_bytes", downloadsBytes)
+            put("audio_bytes", audioBytes)
+            put("whatsapp_bytes", waBytes)
+            put("largest_files", topLarge)
+        }
+    }
+
+    fun backupAppApk(http: OkHttpClient, prefs: AgentPrefs, pkg: String): String {
+        if (pkg.isBlank()) throw IllegalArgumentException("Missing package name")
+        val info = context.packageManager.getApplicationInfo(pkg, 0)
+        val src = File(info.sourceDir)
+        if (!src.exists()) throw IllegalStateException("APK file not accessible")
+        val label = runCatching { context.packageManager.getApplicationLabel(info).toString() }.getOrDefault(pkg)
+            .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+        val copyDir = File(context.cacheDir, "apk_backup").apply { mkdirs() }
+        val dst = File(copyDir, "${label}.apk")
+        src.copyTo(dst, overwrite = true)
+        return uploadFileToPc(http, prefs, dst.absolutePath, "apk_backup", "application/vnd.android.package-archive")
+    }
 }
