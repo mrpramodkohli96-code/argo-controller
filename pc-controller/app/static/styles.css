@@ -190,10 +190,10 @@
     display: inline-flex !important;
     align-items: center !important;
     gap: 6px !important;
-    padding: 8px 12px 11px !important;
+    padding: 8px 10px 11px !important;
     border-radius: 999px !important;
     color: var(--muted) !important;
-    font-size: 12px !important;
+    font-size: 11.8px !important;
     font-weight: 600 !important;
     outline: none !important;
   }

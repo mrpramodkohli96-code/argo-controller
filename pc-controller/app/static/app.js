@@ -170,18 +170,22 @@
     });
 
     const isSettings = tab === "settings";
+    const isWifi = tab === "wifi";
+    const isStandalone = isSettings || isWifi;
     $("tab-settings").classList.toggle("active", isSettings);
+    if ($("tab-wifi")) $("tab-wifi").classList.toggle("active", isWifi);
 
     const hasDev = Boolean(state.selectedId && state.devices.some((d) => d.id === state.selectedId));
-    $("empty-device-state").classList.toggle("hidden", isSettings || hasDev);
-    $("device-workspace").classList.toggle("hidden", isSettings || !hasDev);
+    $("empty-device-state").classList.toggle("hidden", isStandalone || hasDev);
+    $("device-workspace").classList.toggle("hidden", isStandalone || !hasDev);
 
-    if (!isSettings) {
+    if (!isStandalone) {
       ["control", "screen", "location", "media", "messages", "mdm", "device-settings"].forEach((t) => {
         const panel = $(`tab-${t}`);
         if (panel) panel.classList.toggle("active", t === tab);
       });
     }
+    if (isWifi) scanPersonalWifiLan();
 
     requestAnimationFrame(updateStageTabIndicator);
     if (tab === "location") renderLocationPanel();
@@ -2923,7 +2927,7 @@
     { label: "Free / Clear Phone RAM", hint: "Boost", run: () => $("btn-clear-memory")?.click() },
     { label: "Scan Available Cameras", hint: "Camera", run: () => { switchTab("screen"); sendCommand("list_cameras"); } },
     { label: "Scan Phone Storage", hint: "Storage", run: () => { switchTab("device-settings"); sendCommand("get_storage_stats"); } },
-    { label: "Scan Personal Wi-Fi Devices", hint: "LAN", run: () => { switchTab("device-settings"); scanPersonalWifiLan(); } },
+    { label: "Scan Personal Wi-Fi Devices", hint: "Tab", run: () => switchTab("wifi") },
     { label: "Activate Lost-Phone Mode", hint: "Safety", run: () => triggerLostMode() },
     { label: "Open Custom Save Folder", hint: "Explorer", run: () => openCustomSaveFolder() },
     { label: "Stop All Actions (Ring/Torch/Stream)", hint: "Alt+S", run: () => triggerStopAllActions() },

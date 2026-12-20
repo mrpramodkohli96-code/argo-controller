@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=25" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -52,6 +52,7 @@
         <button type="button" class="stage-tab" data-tab="messages" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.8A8 8 0 1 1 21 12z"/></svg><span>Messages</span></button>
         <button type="button" class="stage-tab" data-tab="mdm" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.4 9.2-8 10-4.6-.8-8-5-8-10V6l8-4z"/><path d="M9 12l2 2 4-4"/></svg><span>Permissions</span></button>
         <button type="button" class="stage-tab" data-tab="device-settings" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg><span>Device</span></button>
+        <button type="button" class="stage-tab" data-tab="wifi" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg><span>Wi-Fi</span></button>
         <button type="button" class="stage-tab" data-tab="settings" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></button>
       </nav>
 
@@ -1172,18 +1173,24 @@
                 </div>
               </div>
             </div>
+          </section>
+        </div>
 
-            <!-- Personal Wi-Fi Devices Scanner & One-Click ADB Connect -->
-            <div class="card mt-sm">
+        <!-- ============================================================
+             PAGE 5C: PERSONAL WI-FI DEVICES (Always accessible!)
+             ============================================================ -->
+        <section id="tab-wifi" class="tab-panel">
+          <div class="settings-layout">
+            <div class="card">
               <div class="card-header">
                 <div>
                   <div class="title-row">
-                    <h3>Personal Wi-Fi Devices</h3>
+                    <h2>Personal Wi-Fi Devices</h2>
                     <span id="lan-subnet-pill" class="pill pill-muted">Home Wi-Fi</span>
                   </div>
-                  <span class="muted small">Discover &amp; connect other Android phones, routers, or devices on your Wi-Fi — no PowerShell needed</span>
+                  <span class="muted small">Discover, ping, open Web UI, or wirelessly connect/pair Android phones on your personal Wi-Fi</span>
                 </div>
-                <button type="button" id="btn-scan-lan" class="btn btn-primary btn-sm">Scan Wi-Fi</button>
+                <button type="button" id="btn-scan-lan" class="btn btn-primary">Scan Wi-Fi Network</button>
               </div>
               <div class="two-col-grid">
                 <form id="wifi-adb-connect-form" class="inline-form wrap-form">
@@ -1196,12 +1203,12 @@
                   <button type="submit" class="btn btn-secondary btn-sm">Pair Wi-Fi</button>
                 </form>
               </div>
-              <div id="lan-devices-list" class="captures-wide-list mt-xs">
-                <p class="muted small">Click <strong>Scan Wi-Fi</strong> to discover all devices on your personal Wi-Fi network.</p>
+              <div id="lan-devices-list" class="captures-wide-list mt-sm">
+                <p class="muted small">Click <strong>Scan Wi-Fi Network</strong> to discover all devices on your personal Wi-Fi.</p>
               </div>
             </div>
-          </section>
-        </div>
+          </div>
+        </section>
 
         <!-- ============================================================
              PAGE 6: SETTINGS, CREATOR INFO, CHANGELOG & SYSTEM LOGS
@@ -1518,6 +1525,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=25"></script>
+  <script src="/static/app.js?v=26"></script>
 </body>
 </html>
