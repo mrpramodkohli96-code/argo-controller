@@ -2238,13 +2238,13 @@
   // Dynamic Color Palettes
   const savedPalette = localStorage.getItem("argo_palette") || "terracotta";
   document.documentElement.setAttribute("data-palette", savedPalette);
-  document.querySelectorAll("[data-palette]").forEach((btn) => {
+  document.querySelectorAll(".swatch[data-palette]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.palette === savedPalette);
     btn.addEventListener("click", () => {
       const p = btn.dataset.palette;
       document.documentElement.setAttribute("data-palette", p);
       try { localStorage.setItem("argo_palette", p); } catch {}
-      document.querySelectorAll("[data-palette]").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".swatch[data-palette]").forEach((b) => b.classList.toggle("active", b === btn));
       showToast(`Theme color: ${btn.title}`);
     });
   });

@@ -1036,6 +1036,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             cmds.append(["svc", "bluetooth", "enable" if bool(value) else "disable"])
         elif key == "mobile_data":
             cmds.append(["svc", "data", "enable" if bool(value) else "disable"])
+            cmds.append(["settings", "put", "global", "mobile_data", _b(value)])
+            cmds.append(["settings", "put", "global", "mobile_data1", _b(value)])
         elif key == "airplane":
             cmds.append(["settings", "put", "global", "airplane_mode_on", _b(value)])
             cmds.append(["am", "broadcast", "-a", "android.intent.action.AIRPLANE_MODE", "--ez", "state", "true" if bool(value) else "false"])
