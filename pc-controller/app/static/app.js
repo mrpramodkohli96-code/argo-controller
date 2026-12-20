@@ -156,6 +156,7 @@
 
     requestAnimationFrame(updateStageTabIndicator);
     if (tab === "location") renderLocationPanel();
+    if (tab === "screen") loadPersistentCaptures();
     if (tab === "device-settings") loadLiveDeviceSettings();
     if (tab === "settings") loadSettingsPage();
   }
@@ -1062,6 +1063,25 @@
         note.textContent = res.note || "Connect ADB for full live settings control.";
         note.classList.remove("hidden");
       }
+      const sum = $("live-settings-summary");
+      if (sum) {
+        sum.replaceChildren();
+        [
+          `Wi-Fi: ${st.wifi_on ? "ON" : "OFF"}`,
+          `Bluetooth: ${st.bluetooth_on ? "ON" : "OFF"}`,
+          `Data: ${st.mobile_data ? "ON" : "OFF"}`,
+          `GPS: ${st.gps_enabled ? "ON" : "OFF"}`,
+          `Dev: ${st.developer_enabled ? "ON" : "OFF"}`,
+          `Wireless ADB: ${st.wireless_adb_enabled ? "ON" : "OFF"}`,
+          st.screen_brightness !== undefined ? `Brightness: ${Math.round((Number(st.screen_brightness) / 255) * 100)}%` : "",
+          st.font_scale ? `Font: ${st.font_scale}×` : "",
+        ].filter(Boolean).forEach((txt) => {
+          const c = document.createElement("span");
+          c.className = "camera-chip";
+          c.textContent = txt;
+          sum.appendChild(c);
+        });
+      }
     } catch (err) {
       badge.textContent = "Offline";
       badge.className = "pill pill-offline";
@@ -1078,6 +1098,7 @@
       });
       showToast(res.detail || `Updated ${key}`);
       sendCommand("refresh_telemetry");
+      setTimeout(loadLiveDeviceSettings, 500);
     } catch (err) {
       showToast(err.message);
     }
@@ -1670,7 +1691,11 @@
         const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/screen-record/stop`, { method: "POST" });
         if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
         if (!res.ok) return showToast(res.detail || "Stop failed");
-        showToast("Screen recording ready!");
+        const authUrl = `${res.url}?token=${encodeURIComponent(state.token)}`;
+        const dlUrl = `${res.url}?token=${encodeURIComponent(state.token)}&download=1`;
+        showCaptureInPlayer({ ...res, kind: "screen_record", mime: "video/mp4" }, authUrl, dlUrl);
+        loadPersistentCaptures();
+        showToast("Screen recording ready & playing!");
       } catch (e) {
         if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
         showToast(e.message);
@@ -1790,9 +1815,10 @@
       $("screen-record-status").className = "pill pill-muted";
     }
 
-    // Track in Recent Captures list for instant replay
+    // Track in Recent Captures list for instant replay (dedup by filename)
+    state.recentCaptures = state.recentCaptures.filter((x) => x.filename !== msg.filename);
     state.recentCaptures.unshift({ ...msg, authUrl, dlUrl });
-    if (state.recentCaptures.length > 20) state.recentCaptures.pop();
+    if (state.recentCaptures.length > 40) state.recentCaptures.pop();
     renderRecentCaptures();
     showCaptureInPlayer(msg, authUrl, dlUrl);
     switchTab("screen");
@@ -1826,13 +1852,32 @@
     box.classList.remove("hidden");
   }
 
+  state.captureFilter = "all";
+  document.querySelectorAll("[data-cap-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.captureFilter = btn.dataset.capFilter || "all";
+      document.querySelectorAll("[data-cap-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+      renderRecentCaptures();
+    });
+  });
+  if ($("btn-refresh-captures")) $("btn-refresh-captures").addEventListener("click", loadPersistentCaptures);
+
   function renderRecentCaptures() {
     const list = $("recent-captures-list");
     const cnt = $("recent-captures-count");
     if (!list) return;
-    if (cnt) cnt.textContent = String(state.recentCaptures.length);
+    const filt = state.captureFilter || "all";
+    const visible = state.recentCaptures.filter((c) => filt === "all" || c.kind === filt);
+    if (cnt) cnt.textContent = String(visible.length);
     list.replaceChildren();
-    for (const c of state.recentCaptures) {
+    if (!visible.length) {
+      const p = document.createElement("p");
+      p.className = "muted small";
+      p.textContent = "No matching recordings yet.";
+      list.appendChild(p);
+      return;
+    }
+    for (const c of visible) {
       const row = document.createElement("div");
       row.className = "list-row";
       const left = document.createElement("div");

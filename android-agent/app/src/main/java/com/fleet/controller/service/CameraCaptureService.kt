@@ -134,42 +134,44 @@ class CameraCaptureService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeInstance = this
-        ensureForeground()
         camThread = HandlerThread("FleetCamera").apply { start() }
         camHandler = Handler(camThread!!.looper)
     }
 
-    private fun ensureForeground() {
+    private fun ensureForeground(includeMic: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "FleetPulse Camera", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CHANNEL_ID, "Argo Camera", NotificationManager.IMPORTANCE_LOW)
         )
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("FleetPulse Camera Active")
-            .setContentText("Capturing media for paired PC")
+            .setContentTitle("Argo Camera Active")
+            .setContentText("Streaming/capturing media for paired PC")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val hasMic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val hasMic = includeMic && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             val fgsType = if (hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             } else {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
-            startForeground(NOTIF_ID, notif, fgsType)
+            runCatching { startForeground(NOTIF_ID, notif, fgsType) }
+                .onFailure { startForeground(NOTIF_ID, notif) }
         } else {
             startForeground(NOTIF_ID, notif)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val act = intent?.action
+        ensureForeground(includeMic = (act == ACTION_VIDEO))
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             stopSelf()
             return START_NOT_STICKY
         }
-        when (intent?.action) {
+        when (act) {
             ACTION_PHOTO -> capturePhoto(
                 intent.getStringExtra(EXTRA_CAMERA) ?: "back",
                 intent.getStringExtra(EXTRA_CAMERA_ID).orEmpty()
@@ -354,18 +356,41 @@ class CameraCaptureService : Service() {
         val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
         val camId = pickCameraId(facing, explicitId) ?: run { stopSelf(); return }
         activeCameraId = camId
-        val reader = ImageReader.newInstance(640, 480, ImageFormat.JPEG, 2)
+        val chars = mgr.getCameraCharacteristics(camId)
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)
+        val chosen = jpegSizes?.filter { it.width in 320..960 }?.minByOrNull { kotlin.math.abs(it.width - 640) }
+            ?: jpegSizes?.minByOrNull { it.width * it.height }
+        val pw = chosen?.width ?: 640
+        val ph = chosen?.height ?: 480
+        val reader = ImageReader.newInstance(pw, ph, ImageFormat.JPEG, 2)
         imageReader = reader
         reader.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameMs < 160L) return@setOnImageAvailableListener
+                if (now - lastFrameMs < 110L) return@setOnImageAvailableListener
                 lastFrameMs = now
                 val buf = img.planes[0].buffer
-                val bytes = ByteArray(buf.remaining())
-                buf.get(bytes)
-                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                val raw = ByteArray(buf.remaining())
+                buf.get(raw)
+                // Downscale + compress to lightweight ~18KB JPEG so live view streams smoothly over Wi-Fi & 4G/5G
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size)
+                val outBytes = if (bmp != null) {
+                    val targetW = 480
+                    val scaled = if (bmp.width > targetW) {
+                        val targetH = ((bmp.height.toFloat() * targetW) / bmp.width).toInt().coerceAtLeast(1)
+                        android.graphics.Bitmap.createScaledBitmap(bmp, targetW, targetH, true)
+                    } else bmp
+                    val baos = java.io.ByteArrayOutputStream()
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, 52, baos)
+                    if (scaled !== bmp) scaled.recycle()
+                    bmp.recycle()
+                    baos.toByteArray()
+                } else {
+                    raw
+                }
+                val b64 = android.util.Base64.encodeToString(outBytes, android.util.Base64.NO_WRAP)
                 AgentService.sendCameraFrame(b64, img.width, img.height)
             } finally {
                 img.close()
@@ -383,6 +408,7 @@ class CameraCaptureService : Service() {
                             addTarget(reader.surface)
                             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+                            set(CaptureRequest.JPEG_QUALITY, 45.toByte())
                             set(CaptureRequest.FLASH_MODE, if (currentFlashOn) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                 set(CaptureRequest.CONTROL_ZOOM_RATIO, currentZoom.coerceIn(1f, 8f))

@@ -605,7 +605,17 @@
                 <div class="card">
                   <div class="card-header">
                     <h3>Recent Recordings &amp; Captures</h3>
-                    <span id="recent-captures-count" class="pill pill-muted">0</span>
+                    <div class="btn-group">
+                      <button type="button" id="btn-refresh-captures" class="btn btn-ghost btn-sm">↻ Refresh</button>
+                      <span id="recent-captures-count" class="pill pill-muted">0</span>
+                    </div>
+                  </div>
+                  <div class="inner-segs mb-xs" role="group" aria-label="Filter captures">
+                    <button type="button" class="inner-seg active" data-cap-filter="all">All</button>
+                    <button type="button" class="inner-seg" data-cap-filter="screen_record">Screen</button>
+                    <button type="button" class="inner-seg" data-cap-filter="audio_capture">Voice</button>
+                    <button type="button" class="inner-seg" data-cap-filter="video_capture">Video</button>
+                    <button type="button" class="inner-seg" data-cap-filter="photo_capture">Photo</button>
                   </div>
                   <div id="recent-captures-list" class="scroll-list">
                     <p class="muted small">Photos, videos, voice, and screen recordings appear here for instant playback.</p>
@@ -1001,6 +1011,7 @@
                 <button type="button" id="btn-refresh-live-settings" class="btn btn-primary btn-sm">↻ Refresh Settings</button>
               </div>
               <div id="live-settings-note" class="muted small hidden"></div>
+              <div id="live-settings-summary" class="camera-chips-row mt-xs"></div>
 
               <div class="two-col-grid">
                 <div class="stack-col">
@@ -1119,7 +1130,7 @@
               <div class="card">
                 <div class="card-header">
                   <div>
-                    <h3>Open Settings Page on Phone</h3>
+                    <h3>Open Settings on Phone Screen (Optional)</h3>
                     <span class="muted small">Instant jump via ADB on the phone screen</span>
                   </div>
                 </div>
@@ -1440,6 +1451,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/app.js?v=19"></script>
 </body>
 </html>

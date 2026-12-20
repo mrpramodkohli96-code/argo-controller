@@ -1309,15 +1309,79 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Device not found")
         return {"points": db.get_telemetry_history(device_id, hours=hours)}
 
+    @app.get("/api/saved-media/{folder}/{filename}")
+    def serve_saved_media(
+        folder: str,
+        filename: str,
+        download: bool = Query(default=False),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> FileResponse:
+        allowed_folders = {"Photos": "image/jpeg", "Videos": "video/mp4", "Voice": "audio/mp4", "Screen": "video/mp4"}
+        if folder not in allowed_folders:
+            raise HTTPException(status_code=404, detail="Invalid folder")
+        safe = Path(filename).name
+        if safe != filename or ".." in safe:
+            raise HTTPException(status_code=400, detail="Invalid filename")
+        settings = load_settings()
+        base = Path(str(settings.get("save_dir") or (Path.home() / "Downloads" / "Argo")))
+        target = base / folder / safe
+        if not target.exists() or not target.is_file():
+            raise HTTPException(status_code=404, detail="File not found")
+        mime = allowed_folders[folder]
+        low = safe.lower()
+        if low.endswith(".png"):
+            mime = "image/png"
+        elif low.endswith(".mp3"):
+            mime = "audio/mpeg"
+        elif low.endswith(".wav"):
+            mime = "audio/wav"
+        elif low.endswith(".webm"):
+            mime = "video/webm"
+        headers = {"Content-Disposition": f'attachment; filename="{safe}"'} if download else {}
+        return FileResponse(target, media_type=mime, headers=headers)
+
     @app.get("/api/devices/{device_id}/captures")
-    def list_device_captures(device_id: str, limit: int = Query(default=40, ge=1, le=200), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def list_device_captures(device_id: str, limit: int = Query(default=60, ge=1, le=200), user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         device = db.get_device(device_id)
         if not device or device["owner_id"] != user["id"]:
             raise HTTPException(status_code=404, detail="Device not found")
         items = db.list_captures(user["id"], device_id, limit=limit)
+        seen_names: set[str] = set()
         for it in items:
             it["url"] = f"/api/transfers/{it['transfer_id']}"
-        return {"captures": items}
+            seen_names.add(str(it.get("filename") or ""))
+
+        # Also include every real file in Downloads\Argo\{Photos,Videos,Voice,Screen} so older recordings always show up!
+        settings = load_settings()
+        base = Path(str(settings.get("save_dir") or (Path.home() / "Downloads" / "Argo")))
+        folder_meta = [
+            ("Screen", "screen_record", "video/mp4"),
+            ("Voice", "audio_capture", "audio/mp4"),
+            ("Videos", "video_capture", "video/mp4"),
+            ("Photos", "photo_capture", "image/jpeg"),
+        ]
+        disk_items: list[dict[str, Any]] = []
+        for folder, kind, mime in folder_meta:
+            d = base / folder
+            if not d.exists():
+                continue
+            for fp in d.iterdir():
+                if not fp.is_file() or fp.name in seen_names or fp.stat().st_size < 100:
+                    continue
+                disk_items.append({
+                    "transfer_id": f"local_{folder}_{fp.name}",
+                    "kind": kind,
+                    "filename": fp.name,
+                    "mime": mime,
+                    "size": fp.stat().st_size,
+                    "saved_path": str(fp),
+                    "transcript": "",
+                    "created_at": int(fp.stat().st_mtime),
+                    "url": f"/api/saved-media/{folder}/{urllib.parse.quote(fp.name)}" if "urllib" in dir() else f"/api/saved-media/{folder}/{fp.name}",
+                })
+        merged = items + disk_items
+        merged.sort(key=lambda x: int(x.get("created_at") or 0), reverse=True)
+        return {"captures": merged[:limit]}
 
     @app.post("/api/transfers/{transfer_id}/transcribe")
     async def transcribe_transfer(
