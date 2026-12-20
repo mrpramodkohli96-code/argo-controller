@@ -61,12 +61,23 @@
   function showToast(msg) {
     const region = $("toast-region");
     if (!region) return;
+    const text = String(msg || "").trim();
+    if (!text) return;
+    // Deduplicate identical active toast & cap stack to 3 clean notifications
+    const existing = Array.from(region.querySelectorAll(".toast"));
+    const dup = existing.find((t) => t.dataset.msg === text);
+    if (dup) dup.remove();
+    while (region.children.length >= 3) {
+      region.firstElementChild.remove();
+    }
     const el = document.createElement("div");
     el.className = "toast";
+    el.dataset.msg = text;
     const dot = document.createElement("span");
     dot.className = "toast-dot";
     const txt = document.createElement("span");
-    txt.textContent = msg;
+    txt.className = "toast-text";
+    txt.textContent = text;
     const bar = document.createElement("span");
     bar.className = "toast-progress";
     el.appendChild(dot);
@@ -75,8 +86,8 @@
     region.appendChild(el);
     setTimeout(() => {
       el.classList.add("is-leaving");
-      setTimeout(() => el.remove(), 200);
-    }, 3400);
+      setTimeout(() => el.remove(), 220);
+    }, 2500);
   }
 
   async function api(path, options = {}) {

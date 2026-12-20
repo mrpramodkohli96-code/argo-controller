@@ -1576,7 +1576,45 @@
   }
   .hero-chip.on { background: rgba(52, 199, 89, 0.34); border-color: rgba(52, 199, 89, 0.75); }
   .hero-home-bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 72px; height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.42); z-index: 3; }
-  .hero-quick-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .hero-quick-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .hero-quick-row .btn { padding: 8px 10px !important; font-size: 12px !important; min-width: 0; }
+  /* Clean compact Antigravity-style notifications (max 3 stacked, sleek card) */
+  .toast-region {
+    position: fixed !important;
+    bottom: 18px !important;
+    right: 18px !important;
+    top: auto !important;
+    z-index: 120 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 7px !important;
+    max-width: 290px !important;
+    pointer-events: none !important;
+  }
+  .toast {
+    pointer-events: auto !important;
+    position: relative !important;
+    overflow: hidden !important;
+    display: flex !important;
+    align-items: center !important;
+    gap: 9px !important;
+    padding: 9px 13px !important;
+    border-radius: 12px !important;
+    background: rgba(250, 248, 244, 0.96) !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+    border: 1px solid var(--border) !important;
+    box-shadow: 0 10px 28px rgba(37, 36, 32, 0.14) !important;
+    font-size: 12px !important;
+    font-weight: 550 !important;
+    line-height: 1.35 !important;
+    color: var(--text) !important;
+  }
+  .toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .toast-dot { width: 6px !important; height: 6px !important; border-radius: 50% !important; background: #22c55e !important; flex-shrink: 0 !important; }
+  .toast-progress { position: absolute; left: 0; bottom: 0; height: 2px; background: rgba(37, 36, 32, 0.18) !important; }
+  [data-theme="dark"] .toast { background: rgba(28, 30, 36, 0.96) !important; border-color: #323640 !important; color: #f4f2ec !important; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important; }
+  [data-theme="dark"] .toast-progress { background: rgba(244, 242, 236, 0.25) !important; }
 
   /* Dedicated Screen Mirror Tab */
   .screen-page-wrap { max-width: 520px; margin: 0 auto; }
