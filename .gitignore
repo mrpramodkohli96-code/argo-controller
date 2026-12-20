@@ -26,6 +26,7 @@ android-admin/local.properties
 *.aab
 *.keystore
 *.jks
+keystore.properties
 
 # OS / IDE
 .DS_Store
