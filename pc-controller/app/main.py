@@ -1284,6 +1284,149 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         except Exception as exc:
             return {"error": str(exc), "place": "", "country": "", "postcode": "", "display_name": ""}
 
+    @app.get("/api/network/lan-scan")
+    async def scan_personal_wifi_lan(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        """Discover devices currently connected to the user's personal Wi-Fi LAN (ARP + fast port probe)."""
+        import socket as _sock
+        from concurrent.futures import ThreadPoolExecutor
+
+        settings = load_settings()
+        port = int(settings.get("port", 8765))
+        pc_ips = get_local_ips()
+        pc_ip = pc_ips[0] if pc_ips else "127.0.0.1"
+        prefix = ".".join(pc_ip.split(".")[:3]) if pc_ip.count(".") == 3 else "192.168.1"
+
+        adb_exe = _find_adb()
+        adb_connected: set[str] = set()
+        if adb_exe:
+            rc, aout = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if rc == 0:
+                for line in aout.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_connected.add(parts[0])
+
+        def _do_scan() -> list[dict[str, Any]]:
+            # Parse Windows ARP table for live LAN neighbors
+            arp_map: dict[str, str] = {}
+            try:
+                proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=6)
+                for line in proc.stdout.splitlines():
+                    m = re.search(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F\-:]{17})\s+(\w+)", line)
+                    if not m:
+                        continue
+                    ip, mac, kind = m.group(1), m.group(2).lower().replace("-", ":"), m.group(3).lower()
+                    if ip.startswith(prefix + ".") and not ip.endswith(".255") and not ip.endswith(".0") and kind == "dynamic":
+                        arp_map[ip] = mac
+            except Exception:
+                pass
+
+            # Light parallel ping sweep on /24 to refresh ARP for sleeping phones/devices
+            def _touch(ip: str) -> None:
+                try:
+                    with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as s:
+                        s.settimeout(0.12)
+                        s.connect_ex((ip, 5555))
+                except OSError:
+                    pass
+
+            if len(arp_map) < 2 and prefix != "127.0.0":
+                with ThreadPoolExecutor(max_workers=40) as ex:
+                    list(ex.map(_touch, [f"{prefix}.{i}" for i in range(1, 255)]))
+                try:
+                    proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=6)
+                    for line in proc.stdout.splitlines():
+                        m = re.search(r"(\d+\.\d+\.\d+\.\d+)\s+([0-9a-fA-F\-:]{17})\s+(\w+)", line)
+                        if m and m.group(1).startswith(prefix + ".") and m.group(3).lower() == "dynamic":
+                            arp_map[m.group(1)] = m.group(2).lower().replace("-", ":")
+                except Exception:
+                    pass
+
+            def _probe_host(item: tuple[str, str]) -> dict[str, Any]:
+                ip, mac = item
+                hostname = ""
+                try:
+                    hostname = _sock.gethostbyaddr(ip)[0]
+                except OSError:
+                    pass
+                open_ports: list[int] = []
+                for p in (5555, 80, 443, 22, 8765):
+                    try:
+                        with _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM) as s:
+                            s.settimeout(0.22)
+                            if s.connect_ex((ip, p)) == 0:
+                                open_ports.append(p)
+                    except OSError:
+                        pass
+                role = "This PC" if ip == pc_ip else "Router / Gateway" if ip.endswith(".1") else "Android / ADB" if 5555 in open_ports else "Wi-Fi Device"
+                adb_hit = any(ip in ser for ser in adb_connected)
+                return {
+                    "ip": ip,
+                    "mac": mac,
+                    "hostname": hostname,
+                    "open_ports": open_ports,
+                    "role": role,
+                    "has_adb_port": 5555 in open_ports,
+                    "has_web_ui": 80 in open_ports or 443 in open_ports,
+                    "adb_connected": adb_hit,
+                }
+
+            with ThreadPoolExecutor(max_workers=20) as ex:
+                devices_out = list(ex.map(_probe_host, sorted(arp_map.items(), key=lambda kv: [int(x) for x in kv[0].split(".")])))
+            return devices_out
+
+        found = await asyncio.to_thread(_do_scan)
+        return {
+            "ok": True,
+            "pc_ip": pc_ip,
+            "subnet": f"{prefix}.0/24",
+            "argo_url": f"http://{pc_ip}:{port}",
+            "devices": found,
+        }
+
+    @app.post("/api/network/adb-connect")
+    async def adb_connect_wifi(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        target = str(payload.get("address") or "").strip()
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}", target):
+            raise HTTPException(status_code=400, detail="Use IP:PORT format (e.g. 192.168.1.8:5555)")
+        adb_exe = _find_adb()
+        if not adb_exe:
+            return {"ok": False, "detail": "ADB not found on PC"}
+        rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["connect", target], 10.0)
+        ok = rc == 0 and ("connected to" in out.lower() or "already connected" in out.lower())
+        return {"ok": ok, "detail": out.strip() or f"Connect exit {rc}"}
+
+    @app.post("/api/network/adb-pair")
+    async def adb_pair_wifi(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        target = str(payload.get("address") or "").strip()
+        code = str(payload.get("code") or "").strip()
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}", target):
+            raise HTTPException(status_code=400, detail="Use IP:PORT format from Wireless Debugging pairing popup")
+        if not re.fullmatch(r"\d{4,8}", code):
+            raise HTTPException(status_code=400, detail="Enter the 6-digit pairing code")
+        adb_exe = _find_adb()
+        if not adb_exe:
+            return {"ok": False, "detail": "ADB not found on PC"}
+        rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["pair", target, code], 12.0)
+        ok = rc == 0 and "successfully paired" in out.lower()
+        return {"ok": ok, "detail": out.strip() or f"Pair exit {rc}"}
+
+    @app.post("/api/network/ping")
+    async def ping_lan_device(payload: dict[str, Any], user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        ip = str(payload.get("ip") or "").strip()
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+            raise HTTPException(status_code=400, detail="Invalid IPv4 address")
+
+        def _ping() -> tuple[bool, str]:
+            proc = subprocess.run(["ping", "-n", "1", "-w", "1200", ip], capture_output=True, text=True, timeout=5)
+            m = re.search(r"time[=<](\d+ms)", proc.stdout, re.IGNORECASE)
+            if proc.returncode == 0:
+                return True, f"Reachable ({m.group(1) if m else '<1ms'})"
+            return False, "No reply (device sleeping or firewall blocking ping)"
+
+        ok, detail = await asyncio.to_thread(_ping)
+        return {"ok": ok, "ip": ip, "detail": detail}
+
     @app.get("/api/network/wireless")
     async def get_wireless_info(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         settings = load_settings()

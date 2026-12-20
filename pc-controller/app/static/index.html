@@ -1172,6 +1172,34 @@
                 </div>
               </div>
             </div>
+
+            <!-- Personal Wi-Fi Devices Scanner & One-Click ADB Connect -->
+            <div class="card mt-sm">
+              <div class="card-header">
+                <div>
+                  <div class="title-row">
+                    <h3>Personal Wi-Fi Devices</h3>
+                    <span id="lan-subnet-pill" class="pill pill-muted">Home Wi-Fi</span>
+                  </div>
+                  <span class="muted small">Discover &amp; connect other Android phones, routers, or devices on your Wi-Fi — no PowerShell needed</span>
+                </div>
+                <button type="button" id="btn-scan-lan" class="btn btn-primary btn-sm">Scan Wi-Fi</button>
+              </div>
+              <div class="two-col-grid">
+                <form id="wifi-adb-connect-form" class="inline-form wrap-form">
+                  <input type="text" id="wifi-adb-addr" placeholder="Connect IP:Port (e.g. 192.168.1.8:5555)" />
+                  <button type="submit" class="btn btn-primary btn-sm">ADB Connect</button>
+                </form>
+                <form id="wifi-adb-pair-form" class="inline-form wrap-form">
+                  <input type="text" id="wifi-pair-addr" placeholder="Pair IP:Port" style="max-width:170px" />
+                  <input type="text" id="wifi-pair-code" placeholder="6-digit code" style="max-width:120px" />
+                  <button type="submit" class="btn btn-secondary btn-sm">Pair Wi-Fi</button>
+                </form>
+              </div>
+              <div id="lan-devices-list" class="captures-wide-list mt-xs">
+                <p class="muted small">Click <strong>Scan Wi-Fi</strong> to discover all devices on your personal Wi-Fi network.</p>
+              </div>
+            </div>
           </section>
         </div>
 
@@ -1490,6 +1518,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>

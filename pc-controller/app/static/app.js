@@ -2923,6 +2923,7 @@
     { label: "Free / Clear Phone RAM", hint: "Boost", run: () => $("btn-clear-memory")?.click() },
     { label: "Scan Available Cameras", hint: "Camera", run: () => { switchTab("screen"); sendCommand("list_cameras"); } },
     { label: "Scan Phone Storage", hint: "Storage", run: () => { switchTab("device-settings"); sendCommand("get_storage_stats"); } },
+    { label: "Scan Personal Wi-Fi Devices", hint: "LAN", run: () => { switchTab("device-settings"); scanPersonalWifiLan(); } },
     { label: "Activate Lost-Phone Mode", hint: "Safety", run: () => triggerLostMode() },
     { label: "Open Custom Save Folder", hint: "Explorer", run: () => openCustomSaveFolder() },
     { label: "Stop All Actions (Ring/Torch/Stream)", hint: "Alt+S", run: () => triggerStopAllActions() },
@@ -3429,6 +3430,101 @@
         });
         showToast(r.detail || "Pattern unlock sent");
       } catch (e) { showToast(e.message); }
+    });
+  }
+
+  // ---- Personal Wi-Fi Devices Scanner & One-Click ADB Pair/Connect ----
+  async function scanPersonalWifiLan() {
+    const list = $("lan-devices-list");
+    const pill = $("lan-subnet-pill");
+    if (!list) return;
+    if (pill) { pill.textContent = "Scanning…"; pill.className = "pill pill-connecting"; }
+    list.innerHTML = '<p class="muted small">Scanning your personal Wi-Fi network…</p>';
+    try {
+      const res = await api("/api/network/lan-scan");
+      if (pill) { pill.textContent = `${res.subnet} (${(res.devices || []).length} found)`; pill.className = "pill pill-online"; }
+      const devs = res.devices || [];
+      list.replaceChildren();
+      if (!devs.length) {
+        list.innerHTML = '<p class="muted small">No other devices answered yet. Ensure devices are on the same Wi-Fi and try again.</p>';
+        return;
+      }
+      for (const d of devs) {
+        const row = document.createElement("div");
+        row.className = "list-row";
+        const left = document.createElement("div");
+        left.style.minWidth = "0";
+        const title = document.createElement("strong");
+        title.textContent = `${d.hostname || d.role} — ${d.ip}`;
+        title.style.display = "block";
+        title.style.fontSize = "12.5px";
+        const sub = document.createElement("span");
+        sub.className = "muted small tabular";
+        const portsTxt = (d.open_ports || []).length ? `Ports: ${d.open_ports.join(", ")}` : "No open TCP ports";
+        sub.textContent = `${d.role} • ${d.mac || ""} • ${portsTxt}`;
+        left.appendChild(title);
+        left.appendChild(sub);
+
+        const acts = document.createElement("div");
+        acts.className = "btn-group";
+        const pingBtn = document.createElement("button");
+        pingBtn.type = "button"; pingBtn.className = "btn btn-ghost btn-sm"; pingBtn.textContent = "Ping";
+        pingBtn.addEventListener("click", async () => {
+          const r = await api("/api/network/ping", { method: "POST", body: JSON.stringify({ ip: d.ip }) });
+          showToast(`${d.ip}: ${r.detail}`);
+        });
+        acts.appendChild(pingBtn);
+
+        if (d.has_web_ui) {
+          const web = document.createElement("a");
+          web.href = `http://${d.ip}`; web.target = "_blank"; web.rel = "noopener noreferrer";
+          web.className = "btn btn-secondary btn-sm"; web.textContent = "Web UI";
+          acts.appendChild(web);
+        }
+        const adbBtn = document.createElement("button");
+        adbBtn.type = "button";
+        adbBtn.className = d.adb_connected ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
+        adbBtn.textContent = d.adb_connected ? "ADB Linked" : "Use ADB";
+        adbBtn.addEventListener("click", () => {
+          if ($("wifi-adb-addr")) $("wifi-adb-addr").value = `${d.ip}:5555`;
+          if ($("wifi-pair-addr")) $("wifi-pair-addr").value = `${d.ip}:`;
+          showToast(`Prefilled ${d.ip} — enter Wireless Debugging port or click ADB Connect`);
+        });
+        acts.appendChild(adbBtn);
+        row.appendChild(left);
+        row.appendChild(acts);
+        list.appendChild(row);
+      }
+    } catch (e) {
+      if (pill) { pill.textContent = "Error"; pill.className = "pill pill-offline"; }
+      list.innerHTML = '<p class="muted small">Scan failed.</p>';
+      showToast(e.message);
+    }
+  }
+  if ($("btn-scan-lan")) $("btn-scan-lan").addEventListener("click", scanPersonalWifiLan);
+  if ($("wifi-adb-connect-form")) {
+    $("wifi-adb-connect-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const addr = $("wifi-adb-addr").value.trim();
+      if (!addr) return;
+      try {
+        const r = await api("/api/network/adb-connect", { method: "POST", body: JSON.stringify({ address: addr }) });
+        showToast(r.detail || (r.ok ? "Connected!" : "Connect failed"));
+        if (r.ok) { refreshWirelessInfo(); loadLiveDeviceSettings(); }
+      } catch (err) { showToast(err.message); }
+    });
+  }
+  if ($("wifi-adb-pair-form")) {
+    $("wifi-adb-pair-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const addr = $("wifi-pair-addr").value.trim();
+      const code = $("wifi-pair-code").value.trim();
+      if (!addr || !code) return showToast("Enter pair IP:Port and 6-digit code");
+      try {
+        const r = await api("/api/network/adb-pair", { method: "POST", body: JSON.stringify({ address: addr, code }) });
+        showToast(r.detail || (r.ok ? "Paired!" : "Pair failed"));
+        if (r.ok) $("wifi-pair-code").value = "";
+      } catch (err) { showToast(err.message); }
     });
   }
 
