@@ -17,9 +17,14 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -206,13 +211,19 @@ class MainActivity : ComponentActivity() {
 
     private fun buildUi() {
         val rootScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#F4F7FC"))
+            setBackgroundColor(Color.parseColor("#F4F2EC"))
+            clipToPadding = false
         }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(26), dp(18), dp(32))
+            setPadding(dp(18), dp(18), dp(18), dp(32))
         }
         rootScroll.addView(root)
+        ViewCompat.setOnApplyWindowInsetsListener(rootScroll) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
 
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -222,13 +233,12 @@ class MainActivity : ComponentActivity() {
             text = "A"
             textSize = 24f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(Color.parseColor("#FAF8F4"))
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(18).toFloat()
-                colors = intArrayOf(Color.parseColor("#1A73E8"), Color.parseColor("#0B57D0"))
-                orientation = GradientDrawable.Orientation.TL_BR
+                setColor(Color.parseColor("#252420"))
             }
         }
         val brandTexts = LinearLayout(this).apply {
@@ -239,12 +249,12 @@ class MainActivity : ComponentActivity() {
             text = "Argo"
             textSize = 26f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#111827"))
+            setTextColor(Color.parseColor("#252420"))
         }
         val subtitle = TextView(this).apply {
-            text = "Material 3 Expressive • Wi-Fi & 4G/5G"
+            text = "Warm Clay Minimal • Wi-Fi & 4G/5G"
             textSize = 13f
-            setTextColor(Color.parseColor("#475569"))
+            setTextColor(Color.parseColor("#8A867C"))
         }
         brandTexts.addView(title)
         brandTexts.addView(subtitle)
@@ -252,10 +262,10 @@ class MainActivity : ComponentActivity() {
         brandRow.addView(brandTexts)
         statusBanner = TextView(this).apply {
             textSize = 13f
-            setTextColor(Color.parseColor("#0B57D0"))
+            setTextColor(Color.parseColor("#5C5951"))
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = pillBg("#D3E3FD", "#A8C7FA", 18)
+            setPadding(dp(16), dp(11), dp(16), dp(11))
+            background = pillBg("#E8E4DB", "#DDD8CD", 99)
         }
         root.addView(brandRow, lpBottom(14))
         root.addView(statusBanner, lpBottom(16))
@@ -263,7 +273,7 @@ class MainActivity : ComponentActivity() {
         // Pairing Card
         pairCard = makeCard().apply {
             addView(sectionHeader("1. Pair With PC (Any Internet)"))
-            addView(makeButton("Scan QR Code From PC", "#0EA5E9") { launchQrScanner() }, lpBottom(10))
+            addView(makeButton("Scan QR Code From PC", "#252420") { launchQrScanner() }, lpBottom(10))
 
             serverUrlInput = makeInput("Public URL (https://...trycloudflare.com)", InputType.TYPE_TEXT_VARIATION_URI).apply {
                 if (prefs.serverUrl.isNotBlank()) setText(prefs.serverUrl)
@@ -277,11 +287,11 @@ class MainActivity : ComponentActivity() {
             val modeRow = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            val btnLoginMode = makeButton("Login Pair", "#3B82F6") {
+            val btnLoginMode = makeButton("Login Pair", "#252420") {
                 useLoginMode = true
                 updatePairModeVisibility()
             }
-            val btnCodeMode = makeButton("6-Digit Code", "#1F2C45") {
+            val btnCodeMode = makeButton("6-Digit Code", "#8A867C") {
                 useLoginMode = false
                 updatePairModeVisibility()
             }
@@ -307,13 +317,13 @@ class MainActivity : ComponentActivity() {
             pairErrorText = TextView(this@MainActivity).apply {
                 visibility = View.GONE
                 textSize = 12f
-                setTextColor(Color.parseColor("#FCA5A5"))
-                setPadding(dp(10), dp(8), dp(10), dp(8))
-                background = cardBg("#2C1218", "#7F1D1D")
+                setTextColor(Color.parseColor("#8C3125"))
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = cardBg("#F1E3E0", "#DFBEB7")
             }
             addView(pairErrorText, lpBottom(10))
 
-            addView(makeButton("Pair & Start Agent", "#22C55E") { performPairing() })
+            addView(makeButton("Pair & Start Agent", "#D46B43") { performPairing() })
         }
         root.addView(pairCard, lpBottom(14))
 
@@ -322,13 +332,13 @@ class MainActivity : ComponentActivity() {
             addView(sectionHeader("Paired Connection"))
             pairedInfoText = TextView(this@MainActivity).apply {
                 textSize = 13f
-                setTextColor(Color.parseColor("#334155"))
+                setTextColor(Color.parseColor("#5C5951"))
             }
             addView(pairedInfoText, lpBottom(8))
             pairedServerInput = makeInput("Server URL", InputType.TYPE_TEXT_VARIATION_URI)
             addView(pairedServerInput, lpBottom(8))
             val urlRow = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            urlRow.addView(makeButton("Update URL", "#0EA5E9") {
+            urlRow.addView(makeButton("Update URL", "#252420") {
                 val u = pairedServerInput.text.toString().trim().trimEnd('/')
                 if (u.startsWith("http://") || u.startsWith("https://")) {
                     prefs.serverUrl = u
@@ -338,16 +348,16 @@ class MainActivity : ComponentActivity() {
                     refreshUi()
                 }
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-            urlRow.addView(makeButton("Scan New QR", "#1F2C45") { launchQrScanner() },
+            urlRow.addView(makeButton("Scan New QR", "#5C5951") { launchQrScanner() },
                 LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(urlRow, lpBottom(8))
 
             val row = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.HORIZONTAL }
-            row.addView(makeButton("Reconnect Service", "#3B82F6") {
+            row.addView(makeButton("Reconnect Service", "#252420") {
                 AgentService.start(this@MainActivity)
                 refreshUi()
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
-            row.addView(makeButton("Unpair Device", "#EF4444") {
+            row.addView(makeButton("Unpair Device", "#B84A3C") {
                 AgentService.stop(this@MainActivity)
                 prefs.clearPairing()
                 refreshUi()
@@ -362,10 +372,10 @@ class MainActivity : ComponentActivity() {
             val note = TextView(this@MainActivity).apply {
                 text = "Grant each permission once so Argo works seamlessly over Wi-Fi and 4G/5G."
                 textSize = 12.5f
-                setTextColor(Color.parseColor("#475569"))
+                setTextColor(Color.parseColor("#8A867C"))
             }
             addView(note, lpBottom(10))
-            addView(makeButton("Grant Runtime Permissions (GPS, Phone, Alerts)", "#3B82F6") {
+            addView(makeButton("Grant Runtime Permissions (GPS, Phone, Alerts)", "#252420") {
                 requestRuntimePermissions()
             }, lpBottom(10))
             permContainer = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
@@ -373,10 +383,10 @@ class MainActivity : ComponentActivity() {
         }
         root.addView(permCard, lpBottom(16))
         val credit = TextView(this).apply {
-            text = "Argo v3.0.0 • Created by Pramod Kumar Kohli (Ronnie)"
+            text = "Argo v3.4.0 • Created by Pramod Kumar Kohli (Ronnie)"
             textSize = 11.5f
             gravity = Gravity.CENTER
-            setTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#8A867C"))
         }
         root.addView(credit)
 
@@ -419,7 +429,7 @@ class MainActivity : ComponentActivity() {
             val email = emailInput.text.toString().trim()
             val pass = passwordInput.text.toString()
             if (email.isBlank() || pass.isBlank()) {
-                showPairError("Enter your FleetPulse account email and password.")
+                showPairError("Enter your Argo account email and password.")
                 return
             }
             endpoint = "$rawUrl/api/device/login-pair"
@@ -529,7 +539,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshUi() {
-        statusBanner.text = "Agent Status: ${AgentService.connectionState}"
+        val state = AgentService.connectionState
+        val isOnline = state.contains("Connected", ignoreCase = true) && !state.contains("Disconnected", ignoreCase = true)
+        val dotColor = if (isOnline) "#D46B43" else "#8A867C"
+        val bannerText = "● Agent Status: $state"
+        statusBanner.text = SpannableString(bannerText).apply {
+            setSpan(ForegroundColorSpan(Color.parseColor(dotColor)), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
         pairCard.visibility = if (prefs.isPaired) View.GONE else View.VISIBLE
         pairedCard.visibility = if (prefs.isPaired) View.VISIBLE else View.GONE
         if (prefs.isPaired) {
@@ -595,11 +611,11 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = pillBg(if (granted) "#E8F8ED" else "#FFF7ED", if (granted) "#BBF7D0" else "#FED7AA", 16)
+            background = pillBg(if (granted) "#E7ECE4" else "#FAF8F4", if (granted) "#CBD5C6" else "#DDD8CD", 18)
         }
         val tv = TextView(this).apply {
-            text = if (granted) "✓ $label" else "• $label"
-            setTextColor(if (granted) Color.parseColor("#166534") else Color.parseColor("#B45309"))
+            text = if (granted) "● $label" else "○ $label"
+            setTextColor(if (granted) Color.parseColor("#3D573E") else Color.parseColor("#252420"))
             textSize = 13f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         }
@@ -607,8 +623,8 @@ class MainActivity : ComponentActivity() {
             text = btnText ?: if (granted) "OK" else "Enable"
             textSize = 12f
             isAllCaps = false
-            setTextColor(Color.WHITE)
-            background = pillBg(if (granted) "#16A34A" else "#0B57D0", "#00000000", 99)
+            setTextColor(Color.parseColor("#FAF8F4"))
+            background = pillBg(if (granted) "#5E7D5F" else "#D46B43", "#00000000", 99)
             setPadding(dp(14), dp(6), dp(14), dp(6))
             setOnClickListener { onClick() }
         }
@@ -620,31 +636,31 @@ class MainActivity : ComponentActivity() {
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(18), dp(18), dp(18), dp(18))
-        background = pillBg("#FFFFFF", "#E2E8F0", 24)
-        elevation = dp(2).toFloat()
+        background = pillBg("#EFECE5", "#DDD8CD", 24)
+        elevation = dp(1).toFloat()
     }
 
     private fun sectionHeader(textStr: String): TextView = TextView(this).apply {
         text = textStr
         textSize = 16.5f
         typeface = android.graphics.Typeface.DEFAULT_BOLD
-        setTextColor(Color.parseColor("#0F172A"))
+        setTextColor(Color.parseColor("#252420"))
         setPadding(0, 0, 0, dp(8))
     }
 
     private fun makeInput(hintStr: String, type: Int): EditText = EditText(this).apply {
         hint = hintStr
         inputType = type
-        setHintTextColor(Color.parseColor("#94A3B8"))
-        setTextColor(Color.parseColor("#0F172A"))
+        setHintTextColor(Color.parseColor("#8A867C"))
+        setTextColor(Color.parseColor("#252420"))
         setPadding(dp(14), dp(11), dp(14), dp(11))
-        background = pillBg("#F1F5F9", "#E2E8F0", 14)
+        background = pillBg("#FAF8F4", "#DDD8CD", 16)
     }
 
     private fun makeButton(label: String, hexBg: String, onClick: () -> Unit): Button = Button(this).apply {
         text = label
         isAllCaps = false
-        setTextColor(Color.WHITE)
+        setTextColor(Color.parseColor("#FAF8F4"))
         typeface = android.graphics.Typeface.DEFAULT_BOLD
         background = pillBg(hexBg, "#00000000", 99)
         setPadding(dp(14), dp(11), dp(14), dp(11))

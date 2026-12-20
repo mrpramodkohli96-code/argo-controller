@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -34,27 +34,15 @@
           <svg viewBox="0 0 120 120" fill="none">
             <circle cx="60" cy="60" r="42" stroke="rgba(255,255,255,0.32)" stroke-width="6" stroke-dasharray="180 60" stroke-linecap="round"/>
             <path d="M60 24L88 90H72L66 75H54L48 90H32L60 24Z" fill="#fff"/>
-            <path d="M56.5 62L60 51L63.5 62H56.5Z" fill="var(--accent)"/>
-            <circle cx="88" cy="34" r="9" fill="#7ef0d8"/>
+            <path d="M56.5 62L60 51L63.5 62H56.5Z" fill="#252420"/>
+            <circle cx="88" cy="34" r="9" fill="#d46b43"/>
           </svg>
         </div>
         <div class="brand-text">
           <strong class="brand-title">Argo</strong>
-          <span class="brand-sub">v3.3</span>
+          <span class="brand-sub">v3.4</span>
         </div>
       </div>
-
-      <nav class="seg-nav" role="tablist" aria-label="D-argo Pages">
-        <span id="stage-tab-indicator" class="seg-indicator" aria-hidden="true"></span>
-        <button type="button" class="stage-tab active" data-tab="control" role="tab" aria-selected="true">Dashboard</button>
-        <button type="button" class="stage-tab" data-tab="screen" role="tab" aria-selected="false">Screen</button>
-        <button type="button" class="stage-tab" data-tab="location" role="tab" aria-selected="false">Live Location</button>
-        <button type="button" class="stage-tab" data-tab="media" role="tab" aria-selected="false">Photos &amp; Files</button>
-        <button type="button" class="stage-tab" data-tab="messages" role="tab" aria-selected="false">Messages</button>
-        <button type="button" class="stage-tab" data-tab="mdm" role="tab" aria-selected="false">Permissions</button>
-        <button type="button" class="stage-tab" data-tab="device-settings" role="tab" aria-selected="false">Device &amp; APK</button>
-        <button type="button" class="stage-tab" data-tab="settings" role="tab" aria-selected="false">Settings</button>
-      </nav>
 
       <div class="topbar-actions">
         <span id="ws-status-pill" class="pill pill-offline" title="WebSocket relay status">Offline</span>
@@ -121,7 +109,7 @@
             <span class="fps-badge">120Hz</span>
           </div>
           <div class="footer-credit">
-            <strong>Argo v3.3.0</strong>
+            <strong>Argo v3.4.0</strong>
             <span>Created by Pramod Kumar Kohli (Ronnie)</span>
           </div>
         </div>
@@ -239,9 +227,9 @@
                 </div>
 
                 <div class="hero-quick-row">
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-files">Photos &amp; Files</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-location">Live Location</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-hero-torch">Torch</button>
+                  <button type="button" class="btn btn-secondary btn-sm hero-quick-btn" id="btn-hero-files"><span>Photos &amp; Files</span><span class="chev-dot">›</span></button>
+                  <button type="button" class="btn btn-secondary btn-sm hero-quick-btn" id="btn-hero-location"><span>Live Location</span><span class="chev-dot">›</span></button>
+                  <button type="button" class="btn btn-secondary btn-sm hero-quick-btn" id="btn-hero-torch"><span>Torch</span></button>
                 </div>
               </div>
 
@@ -256,10 +244,20 @@
                     <span id="info-screen-state" class="pill pill-muted">Screen --</span>
                   </div>
                   <div class="specs-grid">
-                    <div class="spec-tile">
+                    <div class="spec-tile spec-tile-curve">
                       <span class="spec-label">Battery Health</span>
                       <strong id="info-bat-health">--</strong>
                       <span id="info-bat-detail" class="spec-sub tabular">--°C • -- mV</span>
+                      <svg class="eq-curve-svg" viewBox="0 0 220 46" preserveAspectRatio="none" aria-hidden="true">
+                        <defs>
+                          <linearGradient id="argoEqFill" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" class="eq-curve-fill-top"/>
+                            <stop offset="100%" class="eq-curve-fill-bot"/>
+                          </linearGradient>
+                        </defs>
+                        <path d="M0,16 C22,17 30,28 48,29 C68,30 82,36 108,35 C132,34 150,35 170,30 C190,25 204,24 220,23 L220,46 L0,46 Z" fill="url(#argoEqFill)"/>
+                        <path d="M0,16 C22,17 30,28 48,29 C68,30 82,36 108,35 C132,34 150,35 170,30 C190,25 204,24 220,23" fill="none" class="eq-curve-stroke" stroke-width="2.2" stroke-linecap="round"/>
+                      </svg>
                     </div>
                     <div class="spec-tile">
                       <span class="spec-label">SIM / Carrier</span>
@@ -1006,7 +1004,8 @@
                       <p class="muted small">Material 3 multi-color accent theme</p>
                     </div>
                     <div class="palette-row" role="group" aria-label="Dynamic Color Themes">
-                      <button type="button" class="swatch sw-blue active" data-palette="blue" title="Argo Blue"></button>
+                      <button type="button" class="swatch sw-terracotta active" data-palette="terracotta" title="Clay Terracotta"></button>
+                      <button type="button" class="swatch sw-blue" data-palette="blue" title="Argo Blue"></button>
                       <button type="button" class="swatch sw-emerald" data-palette="emerald" title="Emerald Mint"></button>
                       <button type="button" class="swatch sw-violet" data-palette="violet" title="Violet Iris"></button>
                       <button type="button" class="swatch sw-coral" data-palette="coral" title="Sunset Coral"></button>
@@ -1079,6 +1078,19 @@
         </section>
       </main>
     </div>
+
+    <!-- Floating Bottom Capsule Navigation Dock (matching reference UI) -->
+    <nav class="seg-nav" role="tablist" aria-label="Argo Pages">
+      <span id="stage-tab-indicator" class="seg-indicator" aria-hidden="true"></span>
+      <button type="button" class="stage-tab active" data-tab="control" role="tab" aria-selected="true"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg><span>Dashboard</span></button>
+      <button type="button" class="stage-tab" data-tab="screen" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="3"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg><span>Screen</span></button>
+      <button type="button" class="stage-tab" data-tab="location" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s-6-5.5-6-10a6 6 0 1 1 12 0c0 4.5-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg><span>Location</span></button>
+      <button type="button" class="stage-tab" data-tab="media" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="M21 15l-5-5L5 20"/></svg><span>Media</span></button>
+      <button type="button" class="stage-tab" data-tab="messages" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.8A8 8 0 1 1 21 12z"/></svg><span>Messages</span></button>
+      <button type="button" class="stage-tab" data-tab="mdm" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.4 9.2-8 10-4.6-.8-8-5-8-10V6l8-4z"/><path d="M9 12l2 2 4-4"/></svg><span>Permissions</span></button>
+      <button type="button" class="stage-tab" data-tab="device-settings" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/><circle cx="9" cy="6" r="2"/><circle cx="15" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></svg><span>Device</span></button>
+      <button type="button" class="stage-tab" data-tab="settings" role="tab" aria-selected="false"><svg class="dock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.09a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.09a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span></button>
+    </nav>
   </div>
 
   <!-- Dialog: Pair Device -->
@@ -1169,6 +1181,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

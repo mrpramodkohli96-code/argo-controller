@@ -269,9 +269,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
         return {"token": token, "user": safe_user}
 
-    APP_VERSION = "3.3.0"
+    APP_VERSION = "3.4.0"
     APP_CREATOR = "Pramod Kumar Kohli (Ronnie)"
     APP_CHANGELOG = [
+        {
+            "version": "3.4.0",
+            "date": "2026-12-20",
+            "title": "Warm Alabaster Soft-Clay UI Redesign (PC & Android)",
+            "items": [
+                "Redesigned Argo PC & Android companion UI in Warm Alabaster (#F4F2EC), putty-stone cards (#EFECE5), raised linen highlights (#FAF8F4), espresso ink (#252420), and restrained terracotta dot accents (#D46B43).",
+                "Added floating bottom capsule navigation dock with monochrome icons, spring-sliding active pill, and centered terracotta dot indicator.",
+                "Added smooth charcoal curve graphic inside the Battery Health dashboard tile and chunky recessed clay pill toggle switches.",
+                "Unified Dark Mode to warm charcoal tones and set Clay Terracotta as default palette while keeping all dynamic color themes available.",
+                "Fixed dock indicator alignment, duplicate light-mode shadow cascade, and stale Android copy.",
+            ],
+        },
         {
             "version": "3.3.0",
             "date": "2026-12-20",

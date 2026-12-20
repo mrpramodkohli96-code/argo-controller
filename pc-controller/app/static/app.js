@@ -112,11 +112,9 @@
     const ind = $("stage-tab-indicator");
     const active = document.querySelector(".stage-tab.active");
     if (!nav || !ind || !active) return;
-    const navRect = nav.getBoundingClientRect();
-    const actRect = active.getBoundingClientRect();
-    if (!actRect.width) return;
-    ind.style.width = `${actRect.width}px`;
-    ind.style.transform = `translate3d(${actRect.left - navRect.left - 3}px, 0, 0)`;
+    if (!active.offsetWidth) return;
+    ind.style.width = `${active.offsetWidth}px`;
+    ind.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
   }
 
   function switchTab(tab) {
@@ -1408,16 +1406,16 @@
     const h = canvas.height;
     const dark = document.documentElement.getAttribute("data-theme") === "dark";
     ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = dark ? "#0d1422" : "#e8eef5";
+    ctx.fillStyle = dark ? "#14161b" : "#e8e4db";
     ctx.fillRect(0, 0, w, h);
 
-    ctx.strokeStyle = dark ? "rgba(255,255,255,0.06)" : "#ffffff";
+    ctx.strokeStyle = dark ? "rgba(255,255,255,0.06)" : "#faf8f4";
     ctx.lineWidth = 6;
     for (let x = 80; x < w; x += 140) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
     for (let y = 70; y < h; y += 110) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
 
     if (!points.length) {
-      ctx.fillStyle = dark ? "#8b98b4" : "#64748b";
+      ctx.fillStyle = dark ? "#938e82" : "#8a867c";
       ctx.font = "600 16px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("Waiting for live GPS telemetry...", w / 2, h / 2);
@@ -1440,7 +1438,7 @@
     });
 
     const ordered = points.slice().reverse().map(project);
-    ctx.strokeStyle = "#007aff";
+    ctx.strokeStyle = dark ? "#d4cfc3" : "#252420";
     ctx.lineWidth = 4;
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
@@ -1449,10 +1447,10 @@
     ctx.stroke();
 
     const latest = project(points[0]);
-    ctx.fillStyle = "rgba(0, 122, 255, 0.18)";
+    ctx.fillStyle = "rgba(212, 107, 67, 0.22)";
     ctx.beginPath(); ctx.arc(latest.x, latest.y, 26, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "#007aff";
-    ctx.strokeStyle = "#ffffff";
+    ctx.fillStyle = "#d46b43";
+    ctx.strokeStyle = dark ? "#14161b" : "#faf8f4";
     ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(latest.x, latest.y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }
@@ -2227,7 +2225,7 @@
   });
 
   // Dynamic Color Palettes
-  const savedPalette = localStorage.getItem("argo_palette") || "blue";
+  const savedPalette = localStorage.getItem("argo_palette") || "terracotta";
   document.documentElement.setAttribute("data-palette", savedPalette);
   document.querySelectorAll("[data-palette]").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.palette === savedPalette);
