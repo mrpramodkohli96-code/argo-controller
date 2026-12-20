@@ -52,7 +52,6 @@
     { key: "gps", cap: "gps_enabled", label: "System GPS / Location Switch", short: "System GPS" },
     { key: "accessibility", label: "Accessibility (Touch / Swipe / Keys)", short: "Accessibility" },
     { key: "device_admin", label: "Device Admin (Lock / Policy)", short: "Device Admin" },
-    { key: "device_owner", label: "Device Owner (Full MDM)", short: "Device Owner" },
     { key: "battery", cap: "battery_exempt", label: "Battery Optimization Exempt", short: "Battery Exempt" },
     { key: "notifications", label: "Notification Listener", short: "Notifications" },
     { key: "sms", label: "SMS Messages (Read / Send)", short: "SMS Access" },
