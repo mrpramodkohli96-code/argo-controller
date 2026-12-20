@@ -332,8 +332,9 @@
       const t = await api("/api/tunnel/status");
       const pill = $("tunnel-status-pill");
       if (t.public_url) {
-        pill.textContent = "Tunnel Ready";
-        pill.title = t.public_url;
+        const isPrivate = t.mode === "named" && /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(t.public_url);
+        pill.textContent = isPrivate ? "Private Tunnel" : "Tunnel Ready";
+        pill.title = isPrivate ? `Cloudflare Zero Trust Private (${t.public_url})` : t.public_url;
         pill.className = "pill pill-online";
       } else if (t.running) {
         pill.textContent = "Tunnel Connecting";
