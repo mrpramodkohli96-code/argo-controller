@@ -101,4 +101,5 @@ dependencies {
     implementation(libs.material.symbols.rounded.filled)
     implementation(libs.okhttp)
     implementation(libs.zxing.embedded)
+    implementation(files("libs/argo-tsnet.aar"))
 }

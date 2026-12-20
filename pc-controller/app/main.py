@@ -28,6 +28,7 @@ from .config import RESOURCE_DIR, get_data_dir, get_local_ips, load_settings, sa
 from .database import Database
 from .discovery import publish_endpoint
 from .hub import FleetHub
+from .tsnet_manager import TsnetManager
 from .tunnel import TunnelManager
 
 STATIC_DIR = RESOURCE_DIR / "app" / "static"
@@ -48,9 +49,17 @@ class SettingsUpdateRequest(BaseModel):
     public_url: str = Field(default="", max_length=255)
     cloudflare_tunnel_token: str = Field(default="", max_length=512)
     auto_tunnel: bool = True
+    tsnet_enabled: bool = False
+    tsnet_hostname: str = Field(default="argo-pc", max_length=63)
+    tsnet_auth_key: str = Field(default="", max_length=255)
     location_interval_sec: int = Field(default=10, ge=1, le=3600)
     save_dir: str = Field(default="", max_length=512)
     save_subdir_by_type: bool = True
+
+
+class TsnetStartRequest(BaseModel):
+    auth_key: str = Field(default="", max_length=255)
+    hostname: str = Field(default="argo-pc", max_length=63)
 
 
 class RedeemAdminLinkRequest(BaseModel):
@@ -117,6 +126,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             publish_endpoint(sec, pub_url, local_urls)
 
     tunnel = TunnelManager(port=port_num, on_url_ready=_publish_all_users)
+    tsnet = TsnetManager(port=port_num)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -131,7 +141,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                     if eff.startswith("https://"):
                         await asyncio.to_thread(_publish_all_users, eff)
 
-        if os.environ.get("FLEET_DISABLE_TUNNEL") != "1" and load_settings().get("auto_tunnel", True):
+        cur_cfg = load_settings()
+        if cur_cfg.get("tsnet_enabled", False):
+            tsnet.start()
+        elif os.environ.get("FLEET_DISABLE_TUNNEL") != "1" and cur_cfg.get("auto_tunnel", True):
             tunnel.start()
         bg_task = asyncio.create_task(_refresh_discovery_loop())
         try:
@@ -139,12 +152,14 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         finally:
             stop_event.set()
             bg_task.cancel()
+            tsnet.stop()
             tunnel.stop()
 
     app = FastAPI(title="Argo PC Device Controller", version="3.0.0", lifespan=lifespan)
     app.state.db = db
     app.state.hub = hub
     app.state.tunnel = tunnel
+    app.state.tsnet = tsnet
 
     def get_current_user(authorization: str | None = Header(default=None), token: str | None = Query(default=None)) -> dict[str, Any]:
         raw_token = ""
@@ -212,6 +227,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def _effective_server_url() -> str:
+        if tsnet.url:
+            return tsnet.url.rstrip("/")
         settings = load_settings()
         saved = str(settings.get("public_url") or "").strip().rstrip("/")
         if saved:
@@ -2163,6 +2180,10 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "effective_url": _effective_server_url(),
             "cloudflare_tunnel_token": settings.get("cloudflare_tunnel_token", ""),
             "auto_tunnel": settings.get("auto_tunnel", True),
+            "tsnet_enabled": bool(settings.get("tsnet_enabled", False)),
+            "tsnet_hostname": settings.get("tsnet_hostname", "argo-pc"),
+            "tsnet_auth_key_set": bool(settings.get("tsnet_auth_key", "")),
+            "tsnet": tsnet.status(),
             "location_interval_sec": settings.get("location_interval_sec", 10),
             "save_dir": settings.get("save_dir", str(Path.home() / "Downloads" / "Argo")),
             "save_subdir_by_type": bool(settings.get("save_subdir_by_type", True)),
@@ -2198,13 +2219,52 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     @app.get("/api/tunnel/status")
     def tunnel_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        ts_st = tsnet.status()
+        if ts_st.get("running") and ts_st.get("url"):
+            return {
+                "available": True,
+                "running": True,
+                "mode": "tsnet",
+                "public_url": ts_st["url"],
+                "error": None,
+                "tsnet": ts_st,
+            }
         st = tunnel.status()
         saved_url = str(load_settings().get("public_url") or "").strip().rstrip("/")
         if not st.get("public_url") and saved_url:
             st["public_url"] = saved_url
             if re.match(r"^https?://100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.", saved_url):
                 st["mode"] = "tailscale"
+        st["tsnet"] = ts_st
         return st
+
+    @app.get("/api/tsnet/status")
+    def get_tsnet_status(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        settings = load_settings()
+        st = tsnet.status()
+        st["enabled"] = bool(settings.get("tsnet_enabled", False))
+        st["hostname"] = settings.get("tsnet_hostname", "argo-pc")
+        return st
+
+    @app.post("/api/tsnet/start")
+    def start_tsnet(req: TsnetStartRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        cur = load_settings()
+        clean_host = re.sub(r"[^a-zA-Z0-9-]", "-", req.hostname.strip().lower()).strip("-") or "argo-pc"
+        key = req.auth_key.strip() or str(cur.get("tsnet_auth_key") or "")
+        save_settings({
+            "tsnet_enabled": True,
+            "tsnet_hostname": clean_host,
+            "tsnet_auth_key": key,
+            "auto_tunnel": False,
+        })
+        tunnel.stop()
+        return tsnet.start(auth_key=key, hostname=clean_host)
+
+    @app.post("/api/tsnet/stop")
+    def stop_tsnet(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        save_settings({"tsnet_enabled": False})
+        tsnet.stop()
+        return tsnet.status()
 
     @app.post("/api/tunnel/restart")
     def tunnel_restart(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:

@@ -26,6 +26,7 @@ import com.fleet.controller.MainActivity
 import com.fleet.controller.control.DeviceController
 import com.fleet.controller.data.AgentPrefs
 import com.fleet.controller.data.DiscoveryClient
+import com.fleet.controller.data.TsnetBridge
 import com.fleet.controller.location.LocationTracker
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -302,7 +303,7 @@ class AgentService : Service() {
     @Synchronized
     private fun connectWebSocket() {
         if (destroyed || !prefs.isPaired || webSocket != null) return
-        val url = "${prefs.wsUrl()}?token=${prefs.deviceToken}"
+        val url = "${TsnetBridge.resolveWsUrl(this, prefs, prefs.serverUrl)}?token=${prefs.deviceToken}"
         connectionState = "Connecting..."
         val req = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(req, object : WebSocketListener() {

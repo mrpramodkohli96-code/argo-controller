@@ -41,6 +41,18 @@ class AdminPrefs(context: Context) {
         get() = prefs.getString("palette_key", "terracotta") ?: "terracotta"
         set(value) = prefs.edit().putString("palette_key", value).apply()
 
+    var tsnetEnabled: Boolean
+        get() = prefs.getBoolean("tsnet_enabled", false)
+        set(value) = prefs.edit().putBoolean("tsnet_enabled", value).apply()
+
+    var tsnetHostname: String
+        get() = prefs.getString("tsnet_hostname", "argo-admin") ?: "argo-admin"
+        set(value) = prefs.edit().putString("tsnet_hostname", value.trim()).apply()
+
+    var tsnetAuthKey: String
+        get() = prefs.getString("tsnet_auth_key", "") ?: ""
+        set(value) = prefs.edit().putString("tsnet_auth_key", value.trim()).apply()
+
     val isSignedIn: Boolean
         get() = serverUrl.isNotBlank() && authToken.isNotBlank()
 

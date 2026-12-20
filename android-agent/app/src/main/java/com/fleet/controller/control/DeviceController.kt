@@ -39,6 +39,7 @@ import android.util.Base64
 import android.util.Size
 import androidx.core.content.ContextCompat
 import com.fleet.controller.data.AgentPrefs
+import com.fleet.controller.data.TsnetBridge
 import com.fleet.controller.service.AgentDeviceAdminReceiver
 import com.fleet.controller.service.AgentNotificationService
 import com.fleet.controller.service.RemoteAccessibilityService
@@ -912,8 +913,9 @@ class DeviceController(private val context: Context) {
             .addFormDataPart("kind", kind)
             .addFormDataPart("file", file.name, file.asRequestBody(mediaType))
             .build()
+        val base = TsnetBridge.resolveHttpBase(context, prefs, prefs.serverUrl)
         val req = Request.Builder()
-            .url("${prefs.serverUrl}/api/device/upload?token=${Uri.encode(prefs.deviceToken)}")
+            .url("$base/api/device/upload?token=${Uri.encode(prefs.deviceToken)}")
             .post(body)
             .build()
         http.newCall(req).execute().use { resp ->
@@ -936,8 +938,9 @@ class DeviceController(private val context: Context) {
             .addFormDataPart("kind", "media_preview")
             .addFormDataPart("file", filename.ifBlank { "media.bin" }, bytes.toRequestBody(mimeType.toMediaTypeOrNull()))
             .build()
+        val base = TsnetBridge.resolveHttpBase(context, prefs, prefs.serverUrl)
         val req = Request.Builder()
-            .url("${prefs.serverUrl}/api/device/upload?token=${Uri.encode(prefs.deviceToken)}")
+            .url("$base/api/device/upload?token=${Uri.encode(prefs.deviceToken)}")
             .post(body)
             .build()
         http.newCall(req).execute().use { resp ->
@@ -956,8 +959,9 @@ class DeviceController(private val context: Context) {
         val dir = File(targetDir.ifBlank { "/storage/emulated/0/Download" })
         if (!dir.exists()) dir.mkdirs()
         val outFile = File(dir, filename.ifBlank { "shared_file" })
+        val base = TsnetBridge.resolveHttpBase(context, prefs, prefs.serverUrl)
         val req = Request.Builder()
-            .url("${prefs.serverUrl}/api/device/download/$transferId?token=${Uri.encode(prefs.deviceToken)}")
+            .url("$base/api/device/download/$transferId?token=${Uri.encode(prefs.deviceToken)}")
             .get()
             .build()
         http.newCall(req).execute().use { resp ->

@@ -1364,6 +1364,25 @@
                   <button type="submit" class="btn btn-primary btn-full">Save &amp; Apply Settings</button>
                 </form>
 
+                <!-- Embedded App-Only Tailscale (tsnet) -->
+                <div class="info-box mt-sm">
+                  <div class="row-between">
+                    <strong>Built-In Private Tailnet (App-Only)</strong>
+                    <span id="tsnet-status-pill" class="pill pill-muted">Stopped</span>
+                  </div>
+                  <p class="muted small mt-xs">Runs Tailscale inside Argo only — no separate Tailscale app, no system VPN, zero impact on other PC apps.</p>
+                  <div class="inline-form wrap-form mt-xs">
+                    <input type="text" id="tsnet-hostname-input" placeholder="Device name (argo-pc)" value="argo-pc" />
+                    <input type="password" id="tsnet-authkey-input" placeholder="Tailscale Auth Key (optional, tskey-auth-...)" autocomplete="off" />
+                  </div>
+                  <div class="btn-group mt-xs">
+                    <button type="button" id="btn-tsnet-start" class="btn btn-primary btn-sm">Start Built-In Tailnet</button>
+                    <button type="button" id="btn-tsnet-stop" class="btn btn-secondary btn-sm">Stop</button>
+                    <a id="tsnet-auth-link" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-ghost btn-sm hidden">Sign In via Browser →</a>
+                  </div>
+                  <div id="tsnet-info-line" class="muted small tabular mt-xs">Not started yet.</div>
+                </div>
+
                 <div class="divider mt-sm"></div>
                 <div class="card-header mt-sm">
                   <div>
@@ -1626,6 +1645,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=32"></script>
+  <script src="/static/app.js?v=33"></script>
 </body>
 </html>

@@ -33,3 +33,12 @@ keystore.properties
 Thumbs.db
 .idea/
 .vscode/
+
+tsnet-bridge/argo-tsnet.aar
+tsnet-bridge/argo-tsnet-sources.jar
+pc-controller/bin/argo-tsnet.exe
+pc-controller/build/
+pc-controller/dist/
+pc-controller/*.spec
+android-agent/app/libs/argo-tsnet.aar
+android-admin/app/libs/argo-tsnet.aar

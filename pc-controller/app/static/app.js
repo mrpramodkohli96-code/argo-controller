@@ -332,10 +332,11 @@
       const t = await api("/api/tunnel/status");
       const pill = $("tunnel-status-pill");
       if (t.public_url) {
-        const isTailscale = t.mode === "tailscale" || /^https?:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(t.public_url);
+        const isTsnet = t.mode === "tsnet";
+        const isTailscale = isTsnet || t.mode === "tailscale" || /^https?:\/\/100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(t.public_url);
         const isPrivate = t.mode === "named" && /^https?:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(t.public_url);
-        pill.textContent = isTailscale ? "Tailscale Private" : (isPrivate ? "Private Tunnel" : "Tunnel Ready");
-        pill.title = isTailscale ? `End-to-end encrypted Tailscale mesh (${t.public_url})` : (isPrivate ? `Cloudflare Zero Trust Private (${t.public_url})` : t.public_url);
+        pill.textContent = isTsnet ? "Built-In Private" : (isTailscale ? "Tailscale Private" : (isPrivate ? "Private Tunnel" : "Tunnel Ready"));
+        pill.title = isTsnet ? `Embedded app-only Tailscale (${t.public_url})` : (isTailscale ? `End-to-end encrypted Tailscale mesh (${t.public_url})` : (isPrivate ? `Cloudflare Zero Trust Private (${t.public_url})` : t.public_url));
         pill.className = "pill pill-online";
       } else if (t.running) {
         pill.textContent = "Tunnel Connecting";
@@ -2632,9 +2633,85 @@
       });
 
       $("server-log-viewer").textContent = (info.logs || []).join("\n") || "No logs recorded yet.";
+      renderTsnetBox(settings.tsnet || {}, settings.tsnet_hostname || "argo-pc");
     } catch (err) {
       showToast(err.message);
     }
+  }
+
+  let tsnetPollTimer = null;
+  function renderTsnetBox(ts, hostDefault) {
+    const pill = $("tsnet-status-pill");
+    const info = $("tsnet-info-line");
+    const link = $("tsnet-auth-link");
+    const hn = $("tsnet-hostname-input");
+    if (hn && !hn.matches(":focus") && hostDefault) hn.value = hostDefault;
+    if (!pill || !info) return;
+    if (!ts.available) {
+      pill.textContent = "Binary Missing"; pill.className = "pill pill-muted";
+      info.textContent = "argo-tsnet.exe not found in bin/.";
+      if (link) link.classList.add("hidden");
+      return;
+    }
+    if (ts.state === "running" && ts.url) {
+      pill.textContent = "Running (App-Only)"; pill.className = "pill pill-online";
+      info.textContent = `Private IP: ${ts.ip} • ${ts.url}${ts.dns_name ? ` • ${ts.dns_name}` : ""}`;
+      if (link) link.classList.add("hidden");
+    } else if (ts.state === "auth" && ts.auth_url) {
+      pill.textContent = "Sign In Required"; pill.className = "pill pill-connecting";
+      info.textContent = "Open the sign-in link to authorize this app-only node.";
+      if (link) { link.href = ts.auth_url; link.classList.remove("hidden"); }
+    } else if (ts.state === "starting") {
+      pill.textContent = "Starting…"; pill.className = "pill pill-connecting";
+      info.textContent = "Starting embedded userspace Tailscale node…";
+      if (link) link.classList.add("hidden");
+    } else if (ts.state === "error") {
+      pill.textContent = "Error"; pill.className = "pill pill-offline";
+      info.textContent = ts.error || "Failed to start embedded Tailscale";
+      if (link) link.classList.add("hidden");
+    } else {
+      pill.textContent = "Stopped"; pill.className = "pill pill-muted";
+      info.textContent = "Not running. Click Start Built-In Tailnet to join privately.";
+      if (link) link.classList.add("hidden");
+    }
+  }
+  async function pollTsnetOnce() {
+    try {
+      const ts = await api("/api/tsnet/status");
+      renderTsnetBox(ts, ts.hostname);
+      refreshTunnelStatus();
+      if (ts.state === "running" || ts.state === "stopped" || ts.state === "error") {
+        if (tsnetPollTimer) { clearInterval(tsnetPollTimer); tsnetPollTimer = null; }
+      }
+    } catch {}
+  }
+  if ($("btn-tsnet-start")) {
+    $("btn-tsnet-start").addEventListener("click", async () => {
+      try {
+        const ts = await api("/api/tsnet/start", {
+          method: "POST",
+          body: JSON.stringify({
+            hostname: $("tsnet-hostname-input")?.value.trim() || "argo-pc",
+            auth_key: $("tsnet-authkey-input")?.value.trim() || "",
+          }),
+        });
+        renderTsnetBox(ts, $("tsnet-hostname-input")?.value.trim());
+        showToast("Starting embedded Tailnet (app-only)…");
+        if (tsnetPollTimer) clearInterval(tsnetPollTimer);
+        tsnetPollTimer = setInterval(pollTsnetOnce, 1800);
+      } catch (e) { showToast(e.message); }
+    });
+  }
+  if ($("btn-tsnet-stop")) {
+    $("btn-tsnet-stop").addEventListener("click", async () => {
+      if (tsnetPollTimer) { clearInterval(tsnetPollTimer); tsnetPollTimer = null; }
+      try {
+        const ts = await api("/api/tsnet/stop", { method: "POST" });
+        renderTsnetBox(ts);
+        refreshTunnelStatus();
+        showToast("Built-in Tailnet stopped");
+      } catch (e) { showToast(e.message); }
+    });
   }
 
   $("btn-restart-tunnel").addEventListener("click", async () => {

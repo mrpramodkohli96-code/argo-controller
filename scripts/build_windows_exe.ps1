@@ -12,6 +12,12 @@ Set-Location $PcDir
 python -m pip install --upgrade pip
 python -m pip install -r requirements.txt pyinstaller
 
+$TsnetBin = Join-Path $PcDir "bin\argo-tsnet.exe"
+$ExtraData = @()
+if (Test-Path $TsnetBin) {
+  $ExtraData += @("--add-data", "bin/argo-tsnet.exe;bin")
+}
+
 Write-Host "Building $ExeName.exe..." -ForegroundColor Cyan
 pyinstaller `
   --noconfirm `
@@ -21,6 +27,7 @@ pyinstaller `
   --name $ExeName `
   --icon "app/static/fleetpulse.ico" `
   --add-data "app/static;app/static" `
+  @ExtraData `
   --hidden-import "uvicorn.logging" `
   --hidden-import "uvicorn.loops" `
   --hidden-import "uvicorn.loops.auto" `

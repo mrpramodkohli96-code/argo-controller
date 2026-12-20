@@ -48,8 +48,9 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
         baseUrlOverride: String? = null,
         withAuth: Boolean = true
     ): JSONObject {
-        val base = (baseUrlOverride ?: prefs.serverUrl).trim().trimEnd('/')
-        if (base.isBlank()) throw IllegalStateException("Server URL is not set")
+        val rawBase = (baseUrlOverride ?: prefs.serverUrl).trim().trimEnd('/')
+        if (rawBase.isBlank()) throw IllegalStateException("Server URL is not set")
+        val base = TsnetBridge.resolveHttpBase(context, prefs, rawBase)
         val builder = Request.Builder().url("$base$path")
         if (withAuth && prefs.authToken.isNotBlank()) {
             builder.header("Authorization", "Bearer ${prefs.authToken}")
@@ -84,8 +85,9 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
         extraFields: Map<String, String> = emptyMap(),
         fallbackName: String = "upload.bin"
     ): JSONObject {
-        val base = prefs.serverUrl.trim().trimEnd('/')
-        if (base.isBlank()) throw IllegalStateException("Server URL is not set")
+        val rawBase = prefs.serverUrl.trim().trimEnd('/')
+        if (rawBase.isBlank()) throw IllegalStateException("Server URL is not set")
+        val base = TsnetBridge.resolveHttpBase(context, prefs, rawBase)
         val name = resolveFileName(fileUri) ?: fallbackName
         val mime = context.contentResolver.getType(fileUri) ?: "application/octet-stream"
         val bytes = context.contentResolver.openInputStream(fileUri)?.use { it.readBytes() }
@@ -116,7 +118,7 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
     }
 
     fun downloadToDeviceDownloads(relativeUrl: String, filename: String, mime: String): String {
-        val base = prefs.serverUrl.trim().trimEnd('/')
+        val base = TsnetBridge.resolveHttpBase(context, prefs, prefs.serverUrl)
         val sep = if (relativeUrl.contains("?")) "&" else "?"
         val fullUrl = "$base$relativeUrl${sep}token=${Uri.encode(prefs.authToken)}&download=1"
         val req = Request.Builder().url(fullUrl).get().build()
@@ -173,8 +175,9 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
     }
 
     fun checkHealth(baseUrl: String): Boolean {
-        val clean = baseUrl.trim().trimEnd('/')
-        if (clean.isBlank()) return false
+        val rawClean = baseUrl.trim().trimEnd('/')
+        if (rawClean.isBlank()) return false
+        val clean = TsnetBridge.resolveHttpBase(context, prefs, rawClean)
         return runCatching {
             val req = Request.Builder().url("$clean/api/health").get().build()
             val shortClient = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(3, TimeUnit.SECONDS).build()
@@ -189,7 +192,7 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
     ) {
         disconnectWebSocket()
         if (!prefs.isSignedIn) return
-        val wsUrl = "${prefs.wsUrl()}?token=${Uri.encode(prefs.authToken)}"
+        val wsUrl = "${TsnetBridge.resolveWsUrl(context, prefs)}?token=${Uri.encode(prefs.authToken)}"
         val req = Request.Builder().url(wsUrl).build()
         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -229,7 +232,7 @@ class ArgoApi(private val context: Context, private val prefs: AdminPrefs) {
     }
 
     fun authUrl(relativePath: String): String {
-        val base = prefs.serverUrl.trim().trimEnd('/')
+        val base = TsnetBridge.resolveHttpBase(context, prefs, prefs.serverUrl)
         val sep = if (relativePath.contains("?")) "&" else "?"
         return "$base$relativePath${sep}token=${Uri.encode(prefs.authToken)}"
     }
