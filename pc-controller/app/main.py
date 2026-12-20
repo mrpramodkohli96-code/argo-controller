@@ -48,6 +48,8 @@ class SettingsUpdateRequest(BaseModel):
     cloudflare_tunnel_token: str = Field(default="", max_length=512)
     auto_tunnel: bool = True
     location_interval_sec: int = Field(default=10, ge=1, le=3600)
+    save_dir: str = Field(default="", max_length=512)
+    save_subdir_by_type: bool = True
 
 
 class CreatePairingRequest(BaseModel):
@@ -269,9 +271,21 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         }
         return {"token": token, "user": safe_user}
 
-    APP_VERSION = "3.4.0"
+    APP_VERSION = "3.5.0"
     APP_CREATOR = "Pramod Kumar Kohli (Ronnie)"
     APP_CHANGELOG = [
+        {
+            "version": "3.5.0",
+            "date": "2026-12-20",
+            "title": "Voice & Screen Recorders, Camera Selector, Custom Save Folder, Reverse Geocoding & Memory Boost",
+            "items": [
+                "Added live Reverse Geocoding on Location tab (Place/City, Country, PIN/Postal) with expandable More Details (Suburb, Road, District, State, Full Address, Altitude, Heading).",
+                "Added native Android AudioCaptureService (AAC .m4a, No Limit or timed) and real ADB screenrecord Screen Recorder with inline Video & Audio playback + Recent Captures list.",
+                "Added CameraManager lens discovery showing all available back/front lenses (Main, Ultra-Wide, Telephoto, Front with focal/aperture/MP) for Photo and Video selection; fixed No Limit (0s) video recording.",
+                "Added Custom Save Folder setting with native Windows Browse dialog and automatic subfolder organization (Photos / Videos / Voice / Screen).",
+                "Added Wireless IP & Port panel beneath Quick Actions, Free/Clear Memory button, richer Android build/display/hardware diagnostics, and faster instant WS reconnect.",
+            ],
+        },
         {
             "version": "3.4.0",
             "date": "2026-12-20",
@@ -1142,6 +1156,279 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     def auth_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         return {"user": user}
 
+    _geo_cache: dict[str, dict[str, Any]] = {}
+    _active_screen_recs: dict[str, dict[str, Any]] = {}
+
+    def _auto_save_capture(kind: str, src_path: Path, filename: str) -> str:
+        settings = load_settings()
+        base = str(settings.get("save_dir") or "").strip()
+        if not base:
+            base = str(Path.home() / "Downloads" / "Argo")
+        subdir_map = {
+            "photo_capture": "Photos",
+            "video_capture": "Videos",
+            "audio_capture": "Voice",
+            "screen_record": "Screen",
+        }
+        if kind not in subdir_map:
+            return ""
+        try:
+            target_dir = Path(base)
+            if settings.get("save_subdir_by_type", True):
+                target_dir = target_dir / subdir_map[kind]
+            target_dir.mkdir(parents=True, exist_ok=True)
+            out_path = target_dir / filename
+            if out_path.exists():
+                stem, suf = out_path.stem, out_path.suffix
+                out_path = target_dir / f"{stem}_{int(time.time())}{suf}"
+            shutil.copy2(src_path, out_path)
+            return str(out_path)
+        except OSError:
+            return ""
+
+    @app.get("/api/location/reverse")
+    async def reverse_geocode(
+        lat: float = Query(...),
+        lon: float = Query(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        key = f"{round(lat, 4)},{round(lon, 4)}"
+        if key in _geo_cache:
+            return _geo_cache[key]
+        import urllib.request
+        import urllib.parse
+
+        def _fetch() -> dict[str, Any]:
+            url = (
+                "https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&"
+                + urllib.parse.urlencode({"lat": lat, "lon": lon})
+            )
+            req = urllib.request.Request(url, headers={"User-Agent": "ArgoController/3.4 (desktop)"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            addr = data.get("address") or {}
+            place = (
+                addr.get("city")
+                or addr.get("town")
+                or addr.get("village")
+                or addr.get("municipality")
+                or addr.get("county")
+                or ""
+            )
+            result = {
+                "place": place,
+                "suburb": addr.get("suburb") or addr.get("neighbourhood") or addr.get("quarter") or "",
+                "road": addr.get("road") or "",
+                "house_number": addr.get("house_number") or "",
+                "district": addr.get("state_district") or addr.get("county") or "",
+                "state": addr.get("state") or "",
+                "country": addr.get("country") or "",
+                "country_code": (addr.get("country_code") or "").upper(),
+                "postcode": addr.get("postcode") or "",
+                "display_name": data.get("display_name") or "",
+                "lat": lat,
+                "lon": lon,
+            }
+            return result
+
+        try:
+            res = await asyncio.to_thread(_fetch)
+            _geo_cache[key] = res
+            return res
+        except Exception as exc:
+            return {"error": str(exc), "place": "", "country": "", "postcode": "", "display_name": ""}
+
+    @app.get("/api/network/wireless")
+    async def get_wireless_info(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        settings = load_settings()
+        port = int(settings.get("port", 8765))
+        pc_ips = get_local_ips()
+        adb_exe = _find_adb()
+        adb_serial = ""
+        adb_ip = ""
+        adb_port = ""
+        phone_ip = ""
+        if adb_exe:
+            rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices", "-l"])
+            if rc == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        if ":" in adb_serial and re.match(r"^\d+\.\d+\.\d+\.\d+:\d+$", adb_serial):
+                            adb_ip, adb_port = adb_serial.split(":", 1)
+                        break
+            if adb_serial:
+                rc2, route_out = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "ip route"])
+                if rc2 == 0:
+                    m = re.search(r"src\s+(\d+\.\d+\.\d+\.\d+)", route_out)
+                    if m:
+                        phone_ip = m.group(1)
+                rc3, port_out = await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "getprop service.adb.tcp.port"])
+                if rc3 == 0 and port_out.strip().isdigit() and int(port_out.strip()) > 0 and not adb_port:
+                    adb_port = port_out.strip()
+        return {
+            "pc_ip": pc_ips[0] if pc_ips else "127.0.0.1",
+            "pc_port": port,
+            "pc_url": f"http://{pc_ips[0] if pc_ips else '127.0.0.1'}:{port}",
+            "adb_serial": adb_serial,
+            "adb_ip": adb_ip or phone_ip,
+            "adb_port": adb_port,
+            "phone_ip": phone_ip,
+        }
+
+    @app.post("/api/settings/browse-folder")
+    async def browse_save_folder(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        def _pick() -> str:
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$f = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                "$f.Description = 'Choose Argo Save Folder (Photos, Videos, Voice, Screen)'; "
+                "$f.ShowNewFolderButton = $true; "
+                "if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }"
+            )
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            return proc.stdout.strip()
+
+        chosen = await asyncio.to_thread(_pick)
+        if chosen:
+            save_settings({"save_dir": chosen})
+        return {"ok": bool(chosen), "save_dir": chosen}
+
+    @app.post("/api/devices/{device_id}/clear-memory")
+    async def clear_device_memory(device_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if rc == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+        adb_msg = ""
+        if adb_exe and adb_serial:
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "am", "kill-all"])
+            adb_msg = "ADB am kill-all executed"
+        res = await hub.send_command(user["id"], device_id, "clear_memory", {}, await_ack=False)
+        return {"ok": bool(res.get("ok") or adb_msg), "detail": adb_msg or "Sent clear_memory to device"}
+
+    @app.post("/api/devices/{device_id}/screen-record/start")
+    async def start_screen_record(
+        device_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        duration_sec = int(payload.get("duration_sec") or 0)
+        adb_exe = _find_adb()
+        adb_serial: str | None = None
+        if adb_exe:
+            rc, out = await asyncio.to_thread(_run_adb, adb_exe, ["devices"])
+            if rc == 0:
+                for line in out.splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1] == "device":
+                        adb_serial = parts[0]
+                        break
+        if not adb_exe or not adb_serial:
+            return {"ok": False, "detail": "Connect phone via ADB (USB or Wireless Debugging) for screen recording."}
+
+        # Stop any prior active recording on this device
+        old = _active_screen_recs.pop(device_id, None)
+        if old and old.get("proc") and old["proc"].poll() is None:
+            await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pkill", "-SIGINT", "screenrecord"])
+
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        remote_path = f"/sdcard/argo_screen_{stamp}.mp4"
+        local_name = f"screen_{stamp}.mp4"
+        limit = 180 if duration_sec <= 0 else max(3, min(180, duration_sec))
+        cmd = [adb_exe, "-s", adb_serial, "shell", "screenrecord", "--time-limit", str(limit), "--bit-rate", "4000000", remote_path]
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _active_screen_recs[device_id] = {
+            "proc": proc,
+            "adb_exe": adb_exe,
+            "adb_serial": adb_serial,
+            "remote_path": remote_path,
+            "local_name": local_name,
+            "owner_id": user["id"],
+            "limit": limit,
+        }
+        return {"ok": True, "remote_path": remote_path, "duration_sec": limit, "detail": f"Screen recording started ({'max 3 min until Stop' if duration_sec <= 0 else f'{limit}s'})"}
+
+    @app.post("/api/devices/{device_id}/screen-record/stop")
+    async def stop_screen_record(device_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        device = db.get_device(device_id)
+        if not device or device["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="Device not found")
+        rec = _active_screen_recs.pop(device_id, None)
+        if not rec:
+            return {"ok": False, "detail": "No active screen recording"}
+        adb_exe = rec["adb_exe"]
+        adb_serial = rec["adb_serial"]
+        remote_path = rec["remote_path"]
+        local_name = rec["local_name"]
+        proc = rec["proc"]
+
+        await asyncio.to_thread(_run_adb, adb_exe, ["-s", adb_serial, "shell", "pkill", "-SIGINT", "screenrecord"])
+        def _wait_and_pull() -> tuple[bool, Path]:
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                proc.terminate()
+            time.sleep(1.0)
+            transfer_id = secrets.token_hex(12)
+            dest = transfers_dir / f"{transfer_id}_{local_name}"
+            rc, _ = _run_adb(adb_exe, ["-s", adb_serial, "pull", remote_path, str(dest)])
+            _run_adb(adb_exe, ["-s", adb_serial, "shell", "rm", "-f", remote_path])
+            return (rc == 0 and dest.exists() and dest.stat().st_size > 0), dest
+
+        ok, dest = await asyncio.to_thread(_wait_and_pull)
+        if not ok:
+            return {"ok": False, "detail": "Could not pull screen recording MP4 from device"}
+        transfer_id = dest.name.split("_", 1)[0]
+        size = dest.stat().st_size
+        saved_path = _auto_save_capture("screen_record", dest, local_name)
+        meta = {
+            "transfer_id": transfer_id,
+            "owner_id": user["id"],
+            "device_id": device_id,
+            "filename": local_name,
+            "mime": "video/mp4",
+            "kind": "screen_record",
+            "size": size,
+            "path": str(dest),
+            "saved_path": saved_path,
+            "created_at": int(time.time()),
+        }
+        transfer_registry[transfer_id] = meta
+        await hub.broadcast_to_owner(
+            user["id"],
+            {
+                "type": "file_ready",
+                "device_id": device_id,
+                "transfer_id": transfer_id,
+                "filename": local_name,
+                "mime": "video/mp4",
+                "kind": "screen_record",
+                "size": size,
+                "saved_path": saved_path,
+                "url": f"/api/transfers/{transfer_id}",
+            },
+        )
+        return {"ok": True, "transfer_id": transfer_id, "filename": local_name, "saved_path": saved_path, "size": size, "url": f"/api/transfers/{transfer_id}"}
+
     @app.get("/api/settings")
     def get_settings(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         settings = load_settings()
@@ -1152,6 +1439,8 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "cloudflare_tunnel_token": settings.get("cloudflare_tunnel_token", ""),
             "auto_tunnel": settings.get("auto_tunnel", True),
             "location_interval_sec": settings.get("location_interval_sec", 10),
+            "save_dir": settings.get("save_dir", str(Path.home() / "Downloads" / "Argo")),
+            "save_subdir_by_type": bool(settings.get("save_subdir_by_type", True)),
             "local_urls": [f"http://{ip}:{port}" for ip in get_local_ips()],
             "tunnel": tunnel.status(),
         }
@@ -1159,12 +1448,20 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     @app.put("/api/settings")
     def update_settings(req: SettingsUpdateRequest, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         clean_url = req.public_url.strip().rstrip("/")
+        clean_save = req.save_dir.strip()
+        if clean_save:
+            try:
+                Path(clean_save).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
         saved = save_settings(
             {
                 "public_url": clean_url,
                 "cloudflare_tunnel_token": req.cloudflare_tunnel_token.strip(),
                 "auto_tunnel": req.auto_tunnel,
                 "location_interval_sec": req.location_interval_sec,
+                "save_dir": clean_save or str(Path.home() / "Downloads" / "Argo"),
+                "save_subdir_by_type": req.save_subdir_by_type,
             }
         )
         if req.auto_tunnel and os.environ.get("FLEET_DISABLE_TUNNEL") != "1":
@@ -1368,6 +1665,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         with open(dest, "wb") as fh:
             shutil.copyfileobj(file.file, fh)
         size = dest.stat().st_size
+        saved_path = _auto_save_capture(kind, dest, safe_name)
         meta = {
             "transfer_id": transfer_id,
             "owner_id": device["owner_id"],
@@ -1377,6 +1675,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "kind": kind,
             "size": size,
             "path": str(dest),
+            "saved_path": saved_path,
             "created_at": int(time.time()),
         }
         transfer_registry[transfer_id] = meta
@@ -1390,6 +1689,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
                 "mime": meta["mime"],
                 "kind": kind,
                 "size": size,
+                "saved_path": saved_path,
                 "url": f"/api/transfers/{transfer_id}",
             },
         )

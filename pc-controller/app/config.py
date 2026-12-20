@@ -59,6 +59,7 @@ def load_settings(port: int = 8765) -> dict[str, Any]:
     settings_path = get_data_dir() / "settings.json"
     local_ips = get_local_ips()
     default_url = f"http://{local_ips[0]}:{port}"
+    default_save_dir = str(Path.home() / "Downloads" / "Argo")
     defaults: dict[str, Any] = {
         "public_url": "",
         "fallback_local_url": default_url,
@@ -66,6 +67,8 @@ def load_settings(port: int = 8765) -> dict[str, Any]:
         "auto_tunnel": True,
         "port": port,
         "location_interval_sec": 10,
+        "save_dir": default_save_dir,
+        "save_subdir_by_type": True,
     }
     if settings_path.exists():
         try:

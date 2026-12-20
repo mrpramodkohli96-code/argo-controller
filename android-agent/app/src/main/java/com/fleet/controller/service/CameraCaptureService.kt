@@ -44,23 +44,26 @@ class CameraCaptureService : Service() {
         const val ACTION_VIDEO = "com.fleet.controller.ACTION_VIDEO"
         const val ACTION_STOP_VIDEO = "com.fleet.controller.ACTION_STOP_VIDEO"
         const val EXTRA_CAMERA = "camera"
+        const val EXTRA_CAMERA_ID = "camera_id"
         const val EXTRA_DURATION_SEC = "duration_sec"
 
         @Volatile
         var activeInstance: CameraCaptureService? = null
 
-        fun startPhoto(context: Context, camera: String) {
+        fun startPhoto(context: Context, camera: String, cameraId: String = "") {
             val intent = Intent(context, CameraCaptureService::class.java).apply {
                 action = ACTION_PHOTO
                 putExtra(EXTRA_CAMERA, camera)
+                putExtra(EXTRA_CAMERA_ID, cameraId)
             }
             startCompat(context, intent)
         }
 
-        fun startVideo(context: Context, camera: String, durationSec: Int) {
+        fun startVideo(context: Context, camera: String, durationSec: Int, cameraId: String = "") {
             val intent = Intent(context, CameraCaptureService::class.java).apply {
                 action = ACTION_VIDEO
                 putExtra(EXTRA_CAMERA, camera)
+                putExtra(EXTRA_CAMERA_ID, cameraId)
                 putExtra(EXTRA_DURATION_SEC, durationSec)
             }
             startCompat(context, intent)
@@ -93,6 +96,7 @@ class CameraCaptureService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentVideoFile: File? = null
     private var isRecording = false
+    private val autoStopVideoRunnable = Runnable { stopVideoAndUpload() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -135,10 +139,14 @@ class CameraCaptureService : Service() {
             return START_NOT_STICKY
         }
         when (intent?.action) {
-            ACTION_PHOTO -> capturePhoto(intent.getStringExtra(EXTRA_CAMERA) ?: "back")
+            ACTION_PHOTO -> capturePhoto(
+                intent.getStringExtra(EXTRA_CAMERA) ?: "back",
+                intent.getStringExtra(EXTRA_CAMERA_ID).orEmpty()
+            )
             ACTION_VIDEO -> startVideo(
                 intent.getStringExtra(EXTRA_CAMERA) ?: "back",
-                intent.getIntExtra(EXTRA_DURATION_SEC, 10).coerceIn(3, 60)
+                intent.getIntExtra(EXTRA_DURATION_SEC, 0).coerceAtLeast(0),
+                intent.getStringExtra(EXTRA_CAMERA_ID).orEmpty()
             )
             ACTION_STOP_VIDEO -> stopVideoAndUpload()
             else -> stopSelf()
@@ -146,8 +154,11 @@ class CameraCaptureService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun pickCameraId(facing: String): String? {
+    private fun pickCameraId(facing: String, explicitId: String = ""): String? {
         val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        if (explicitId.isNotBlank() && mgr.cameraIdList.contains(explicitId)) {
+            return explicitId
+        }
         val targetLens = if (facing.equals("front", ignoreCase = true)) {
             CameraCharacteristics.LENS_FACING_FRONT
         } else {
@@ -163,7 +174,7 @@ class CameraCaptureService : Service() {
     private fun outputFile(prefix: String, ext: String): File {
         val dir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
-            "FleetPulse"
+            "Argo"
         )
         if (!dir.exists()) dir.mkdirs()
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -171,10 +182,10 @@ class CameraCaptureService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun capturePhoto(facing: String) {
+    private fun capturePhoto(facing: String, explicitId: String = "") {
         cleanupCameraOnly()
         val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val camId = pickCameraId(facing) ?: run { stopSelf(); return }
+        val camId = pickCameraId(facing, explicitId) ?: run { stopSelf(); return }
         val chars = mgr.getCameraCharacteristics(camId)
         val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
         val jpegSizes = map?.getOutputSizes(ImageFormat.JPEG)
@@ -229,10 +240,10 @@ class CameraCaptureService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun startVideo(facing: String, durationSec: Int) {
+    private fun startVideo(facing: String, durationSec: Int, explicitId: String = "") {
         cleanupCameraOnly()
         val mgr = getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val camId = pickCameraId(facing) ?: run { stopSelf(); return }
+        val camId = pickCameraId(facing, explicitId) ?: run { stopSelf(); return }
         val outFile = outputFile("video_$facing", "mp4")
         currentVideoFile = outFile
 
@@ -267,7 +278,10 @@ class CameraCaptureService : Service() {
                         s.setRepeatingRequest(req.build(), null, camHandler)
                         mr.start()
                         isRecording = true
-                        camHandler?.postDelayed({ stopVideoAndUpload() }, durationSec * 1000L)
+                        camHandler?.removeCallbacks(autoStopVideoRunnable)
+                        if (durationSec > 0) {
+                            camHandler?.postDelayed(autoStopVideoRunnable, durationSec.coerceIn(2, 3600) * 1000L)
+                        }
                     }
                     override fun onConfigureFailed(s: CameraCaptureSession) { stopSelf() }
                 }, camHandler)
@@ -279,6 +293,7 @@ class CameraCaptureService : Service() {
 
     @Synchronized
     private fun stopVideoAndUpload() {
+        camHandler?.removeCallbacks(autoStopVideoRunnable)
         if (!isRecording) return
         isRecording = false
         val file = currentVideoFile

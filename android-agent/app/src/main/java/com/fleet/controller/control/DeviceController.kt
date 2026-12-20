@@ -176,22 +176,61 @@ class DeviceController(private val context: Context) {
             Settings.Global.getInt(context.contentResolver, "adb_wifi_enabled", 0) == 1
         }.getOrDefault(false)
         val secPatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) Build.VERSION.SECURITY_PATCH else ""
+        val wifiIp = runCatching {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
+            var found = ""
+            while (ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (!iface.isUp || iface.isLoopback) continue
+                val addrs = iface.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is java.net.Inet4Address) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (iface.name.startsWith("wlan") || found.isBlank()) found = ip
+                    }
+                }
+            }
+            found
+        }.getOrDefault("")
+        val dm = context.resources.displayMetrics
+        val displayObj = runCatching {
+            val wm = context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager
+            @Suppress("DEPRECATION")
+            val disp = wm.defaultDisplay
+            val real = android.graphics.Point()
+            @Suppress("DEPRECATION")
+            disp.getRealSize(real)
+            Triple("${real.x}×${real.y}", disp.refreshRate.toInt(), dm.densityDpi)
+        }.getOrDefault(Triple("${dm.widthPixels}×${dm.heightPixels}", 60, dm.densityDpi))
+        val batTech = batIntent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY).orEmpty()
+        val cpuAbi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
 
         return JSONObject().apply {
             put("battery", batteryPct)
             put("battery_health", batteryHealth)
             put("battery_temp_c", batTempC)
             put("battery_voltage_mv", batVoltageMv)
+            put("battery_tech", batTech)
             put("charge_type", chargeType)
             put("charging", charging)
             put("network_type", netType)
             put("network_detail", netDetail)
+            put("wifi_ip", wifiIp)
             put("carrier", primaryCarrier.ifBlank { "No SIM / Wi-Fi" })
             put("sims", sims)
             put("storage_total_gb", Math.round(storageTotalGb * 10.0) / 10.0)
             put("storage_free_gb", Math.round(storageFreeGb * 10.0) / 10.0)
             put("ram_total_gb", Math.round(ramTotalGb * 10.0) / 10.0)
             put("ram_free_gb", Math.round(ramFreeGb * 10.0) / 10.0)
+            put("screen_resolution", displayObj.first)
+            put("refresh_rate_hz", displayObj.second)
+            put("screen_dpi", displayObj.third)
+            put("cpu_abi", cpuAbi)
+            put("hardware", Build.HARDWARE)
+            put("build_id", Build.ID)
+            put("build_display", Build.DISPLAY)
+            put("device_codename", Build.DEVICE)
             put("ringer_mode", ringerMode)
             val callStateStr = runCatching {
                 when (audio.mode) {
@@ -927,5 +966,91 @@ class DeviceController(private val context: Context) {
             outFile.outputStream().use { out -> stream.copyTo(out) }
         }
         return "Saved to ${outFile.absolutePath}"
+    }
+
+    fun listCameras(): JSONArray {
+        val out = JSONArray()
+        runCatching {
+            val mgr = context.getSystemService(Context.CAMERA_SERVICE) as android.hardware.camera2.CameraManager
+            var backIdx = 0
+            var frontIdx = 0
+            for (id in mgr.cameraIdList) {
+                val chars = mgr.getCameraCharacteristics(id)
+                val lens = chars.get(android.hardware.camera2.CameraCharacteristics.LENS_FACING)
+                val facing = when (lens) {
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_FRONT -> "front"
+                    android.hardware.camera2.CameraCharacteristics.LENS_FACING_BACK -> "back"
+                    else -> "external"
+                }
+                val focals = chars.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+                val focal = focals?.firstOrNull() ?: 0f
+                val apertures = chars.get(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_APERTURES)
+                val aperture = apertures?.firstOrNull() ?: 0f
+                val map = chars.get(android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                val jpegMax = map?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+                    ?.maxByOrNull { it.width * it.height }
+                val mp = if (jpegMax != null) Math.round((jpegMax.width.toDouble() * jpegMax.height.toDouble()) / 1_000_000.0) else 0
+                val maxRes = if (jpegMax != null) "${jpegMax.width}×${jpegMax.height}" else ""
+
+                val role = if (facing == "back") {
+                    backIdx++
+                    when {
+                        focal in 0.1f..2.6f -> "Ultra-Wide"
+                        focal >= 7.0f -> "Telephoto"
+                        backIdx == 1 -> "Main"
+                        else -> "Back #$backIdx"
+                    }
+                } else if (facing == "front") {
+                    frontIdx++
+                    if (frontIdx == 1) "Front" else "Front #$frontIdx"
+                } else {
+                    "External #$id"
+                }
+                val details = mutableListOf<String>()
+                if (focal > 0f) details.add(String.format(java.util.Locale.US, "%.1fmm", focal))
+                if (aperture > 0f) details.add(String.format(java.util.Locale.US, "f/%.1f", aperture))
+                if (mp > 0) details.add("${mp}MP")
+                val label = if (facing == "back") {
+                    "Back $role (ID $id)" + if (details.isNotEmpty()) " • ${details.joinToString(" ")}" else ""
+                } else {
+                    "$role (ID $id)" + if (details.isNotEmpty()) " • ${details.joinToString(" ")}" else ""
+                }
+                out.put(JSONObject().apply {
+                    put("id", id)
+                    put("facing", facing)
+                    put("role", role)
+                    put("label", label)
+                    put("focal_mm", focal.toDouble())
+                    put("aperture", aperture.toDouble())
+                    put("megapixels", mp)
+                    put("max_res", maxRes)
+                })
+            }
+        }
+        return out
+    }
+
+    fun clearMemory(): String {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val before = android.app.ActivityManager.MemoryInfo()
+        runCatching { am.getMemoryInfo(before) }
+        val pm = context.packageManager
+        val pkgs = runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+        var killed = 0
+        for (app in pkgs) {
+            if (app.packageName == context.packageName) continue
+            if ((app.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue
+            runCatching {
+                am.killBackgroundProcesses(app.packageName)
+                killed++
+            }
+        }
+        runCatching { System.gc() }
+        val after = android.app.ActivityManager.MemoryInfo()
+        runCatching { am.getMemoryInfo(after) }
+        val beforeMb = before.availMem / (1024L * 1024L)
+        val afterMb = after.availMem / (1024L * 1024L)
+        val freedMb = (afterMb - beforeMb).coerceAtLeast(0L)
+        return "Memory cleared (${killed} apps trimmed, +${freedMb} MB free — ${afterMb} MB avail)"
     }
 }

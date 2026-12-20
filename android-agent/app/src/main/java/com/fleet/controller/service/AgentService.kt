@@ -83,8 +83,8 @@ class AgentService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val client = OkHttpClient.Builder()
-        .pingInterval(20, TimeUnit.SECONDS)
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .pingInterval(8, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
 
@@ -97,7 +97,7 @@ class AgentService : Service() {
     @Volatile
     private var manualStop = false
 
-    private var backoffMs = 2_000L
+    private var backoffMs = 800L
     private var failCount = 0
 
     private val telemetryRunnable = object : Runnable {
@@ -261,7 +261,7 @@ class AgentService : Service() {
         val req = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                backoffMs = 2_000L
+                backoffMs = 800L
                 failCount = 0
                 val tel = controller.collectTelemetry()
                 val net = tel.optString("network_type", "Online")
@@ -272,6 +272,10 @@ class AgentService : Service() {
                     put("type", "hello")
                     put("telemetry", tel)
                     put("capabilities", controller.collectCapabilities())
+                })
+                sendJson(JSONObject().apply {
+                    put("type", "cameras_list")
+                    put("data", controller.listCameras())
                 })
                 locationTracker.getBestLastKnown()?.let { loc ->
                     sendJson(JSONObject().apply {
@@ -325,7 +329,7 @@ class AgentService : Service() {
         }
 
         val delay = backoffMs
-        backoffMs = (backoffMs * 2).coerceAtMost(20_000L)
+        backoffMs = (backoffMs * 1.5).toLong().coerceAtMost(4_000L)
         mainHandler.postDelayed({ connectWebSocket() }, delay)
     }
 
@@ -671,16 +675,48 @@ class AgentService : Service() {
             )
             "delete_media" -> controller.deleteMedia(params.optString("uri"), params.optString("path"))
             "capture_photo" -> {
-                CameraCaptureService.startPhoto(this, params.optString("camera", "back"))
+                CameraCaptureService.startPhoto(
+                    this,
+                    params.optString("camera", "back"),
+                    params.optString("camera_id", "")
+                )
                 "Taking photo..."
             }
             "record_video" -> {
-                CameraCaptureService.startVideo(this, params.optString("camera", "back"), params.optInt("duration_sec", 10))
-                "Recording video..."
+                val dur = params.optInt("duration_sec", 0)
+                CameraCaptureService.startVideo(
+                    this,
+                    params.optString("camera", "back"),
+                    dur,
+                    params.optString("camera_id", "")
+                )
+                if (dur <= 0) "Recording video (no limit)..." else "Recording ${dur}s video..."
             }
             "stop_video" -> {
                 CameraCaptureService.stopVideo(this)
                 "Stopping video..."
+            }
+            "record_audio" -> {
+                val dur = params.optInt("duration_sec", 0)
+                AudioCaptureService.startRecording(this, dur)
+                if (dur <= 0) "Recording voice (no limit)..." else "Recording ${dur}s voice..."
+            }
+            "stop_audio" -> {
+                AudioCaptureService.stopRecording(this)
+                "Stopping voice recording..."
+            }
+            "list_cameras" -> {
+                val cams = controller.listCameras()
+                sendJson(JSONObject().apply {
+                    put("type", "cameras_list")
+                    put("data", cams)
+                })
+                "Found ${cams.length()} cameras"
+            }
+            "clear_memory" -> {
+                val msg = controller.clearMemory()
+                sendTelemetry()
+                msg
             }
             "list_files" -> {
                 val pathStr = params.optString("path", "/storage/emulated/0")

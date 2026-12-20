@@ -23,7 +23,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css?v=18" />
+  <link rel="stylesheet" href="/static/styles.css?v=19" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -38,7 +38,7 @@
         </div>
         <div class="brand-text">
           <strong class="brand-title">Argo</strong>
-          <span class="brand-sub">v3.4</span>
+          <span class="brand-sub">v3.5</span>
         </div>
       </div>
 
@@ -113,6 +113,20 @@
           </div>
         </div>
 
+        <div class="sidebar-section">
+          <div class="sidebar-header">
+            <span class="sidebar-label">WIRELESS IP &amp; PORT</span>
+            <button type="button" id="btn-refresh-wireless" class="icon-btn" title="Refresh wireless IP &amp; port" aria-label="Refresh wireless IP">
+              <svg class="icon-xs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>
+            </button>
+          </div>
+          <div class="wireless-info-card">
+            <div class="wireless-row"><span class="muted small">Phone IP</span><code id="side-phone-ip" class="tabular">--</code></div>
+            <div class="wireless-row"><span class="muted small">ADB Debug</span><code id="side-adb-ip" class="tabular">--</code></div>
+            <div class="wireless-row"><span class="muted small">PC Server</span><code id="side-pc-url" class="tabular">--</code></div>
+          </div>
+        </div>
+
         <div class="sidebar-footer">
           <div class="footer-status">
             <span id="fleet-pulse-dot" class="pulse-mini"></span>
@@ -120,7 +134,7 @@
             <span class="fps-badge">120Hz</span>
           </div>
           <div class="footer-credit">
-            <strong>Argo v3.4.0</strong>
+            <strong>Argo v3.5.0</strong>
             <span>Created by Pramod Kumar Kohli (Ronnie)</span>
           </div>
         </div>
@@ -250,9 +264,12 @@
                   <div class="card-header">
                     <div>
                       <h3>Mobile Info &amp; Diagnostics</h3>
-                      <span class="muted small">Live battery health, active SIM, memory, and system toggles</span>
+                      <span class="muted small">Live battery health, active SIM, Android build, display, and memory</span>
                     </div>
-                    <span id="info-screen-state" class="pill pill-muted">Screen --</span>
+                    <div class="btn-group">
+                      <button type="button" id="btn-clear-memory" class="btn btn-secondary btn-sm" title="Trim background apps and free RAM">Free Memory</button>
+                      <span id="info-screen-state" class="pill pill-muted">Screen --</span>
+                    </div>
                   </div>
                   <div class="specs-grid">
                     <div class="spec-tile spec-tile-curve">
@@ -294,6 +311,16 @@
                       <span class="spec-label">System Toggles</span>
                       <strong id="info-toggles">--</strong>
                       <span id="info-uptime" class="spec-sub tabular">Uptime --</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">Display &amp; Hardware</span>
+                      <strong id="info-display" class="tabular">--</strong>
+                      <span id="info-display-sub" class="spec-sub">--</span>
+                    </div>
+                    <div class="spec-tile">
+                      <span class="spec-label">Network IP</span>
+                      <strong id="info-wifi-ip" class="tabular">--</strong>
+                      <span id="info-hw-sub" class="spec-sub">--</span>
                     </div>
                   </div>
                 </div>
@@ -472,12 +499,18 @@
                   <div class="card-header">
                     <div>
                       <h3>Remote Photo</h3>
-                      <span class="muted small">Capture instant still photos from back or front camera</span>
+                      <span class="muted small">Choose any available back or front lens</span>
                     </div>
+                    <button type="button" id="btn-refresh-cameras" class="btn btn-ghost btn-sm">Scan Cameras</button>
                   </div>
-                  <div class="btn-group">
-                    <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Back Photo</button>
-                    <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Photo</button>
+                  <div id="cameras-summary" class="camera-chips-row"></div>
+                  <div class="inline-form wrap-form">
+                    <select id="photo-camera-select" aria-label="Photo Camera">
+                      <option value="back">Back Camera (Default)</option>
+                      <option value="front">Front Camera</option>
+                    </select>
+                    <button type="button" id="btn-photo-back" class="btn btn-primary btn-sm">Capture Photo</button>
+                    <button type="button" id="btn-photo-front" class="btn btn-secondary btn-sm">Front Selfie</button>
                   </div>
                 </div>
 
@@ -486,7 +519,7 @@
                   <div class="card-header">
                     <div>
                       <h3>Remote Video</h3>
-                      <span class="muted small">Record video clips with a timer or no limit until Stop</span>
+                      <span class="muted small">Choose lens and record with timer or no limit until Stop</span>
                     </div>
                   </div>
                   <div class="inline-form wrap-form">
@@ -504,14 +537,6 @@
                     </select>
                     <button type="button" id="btn-record-video" class="btn btn-primary btn-sm">Record Video</button>
                     <button type="button" id="btn-stop-video" class="btn btn-danger btn-sm">Stop</button>
-                  </div>
-                  <div id="camera-preview-box" class="camera-preview-box hidden mt-xs">
-                    <div class="card-header">
-                      <strong id="camera-preview-title">Latest Capture</strong>
-                      <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download to PC</a>
-                    </div>
-                    <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
-                    <video id="camera-preview-video" controls class="preview-media hidden"></video>
                   </div>
                 </div>
 
@@ -534,6 +559,30 @@
                     </select>
                     <button type="button" id="btn-record-audio" class="btn btn-primary btn-sm">Record Voice</button>
                     <button type="button" id="btn-stop-audio" class="btn btn-danger btn-sm">Stop</button>
+                  </div>
+                </div>
+
+                <!-- Shared Preview & Playback Card (Photos, Videos, Screen & Voice) -->
+                <div id="camera-preview-box" class="card camera-preview-box hidden">
+                  <div class="card-header">
+                    <div>
+                      <strong id="camera-preview-title">Latest Capture</strong>
+                      <div id="camera-preview-saved" class="muted small"></div>
+                    </div>
+                    <a id="camera-preview-download" href="#" class="btn btn-primary btn-sm" download>Download</a>
+                  </div>
+                  <img id="camera-preview-img" alt="Captured Photo" class="preview-media hidden" />
+                  <video id="camera-preview-video" controls class="preview-media hidden"></video>
+                  <audio id="camera-preview-audio" controls class="preview-audio hidden"></audio>
+                </div>
+
+                <div class="card">
+                  <div class="card-header">
+                    <h3>Recent Recordings &amp; Captures</h3>
+                    <span id="recent-captures-count" class="pill pill-muted">0</span>
+                  </div>
+                  <div id="recent-captures-list" class="scroll-list">
+                    <p class="muted small">Photos, videos, voice, and screen recordings appear here for instant playback.</p>
                   </div>
                 </div>
               </div>
@@ -590,6 +639,23 @@
                 <div class="map-box">
                   <iframe id="osm-embed" title="OpenStreetMap Live Location" class="osm-frame hidden"></iframe>
                   <canvas id="trail-canvas" width="960" height="460"></canvas>
+                </div>
+                <div class="loc-address-card">
+                  <div class="loc-address-main">
+                    <div><span class="metric-label">Place / City</span><strong id="loc-place">--</strong></div>
+                    <div><span class="metric-label">Country</span><strong id="loc-country">--</strong></div>
+                    <div><span class="metric-label">PIN / Postal</span><strong id="loc-postcode" class="tabular">--</strong></div>
+                    <button type="button" id="btn-loc-more" class="btn btn-secondary btn-sm">More ▾</button>
+                  </div>
+                  <div id="loc-more-details" class="loc-more-details hidden">
+                    <div><span class="metric-label">Area / Suburb</span><span id="loc-suburb">--</span></div>
+                    <div><span class="metric-label">Road / Street</span><span id="loc-road">--</span></div>
+                    <div><span class="metric-label">District</span><span id="loc-district">--</span></div>
+                    <div><span class="metric-label">State / Region</span><span id="loc-state">--</span></div>
+                    <div class="loc-full-addr"><span class="metric-label">Full Address</span><span id="loc-full-address">--</span></div>
+                    <div><span class="metric-label">Altitude</span><span id="loc-alt" class="tabular">--</span></div>
+                    <div><span class="metric-label">Heading</span><span id="loc-bearing" class="tabular">--</span></div>
+                  </div>
                 </div>
                 <div class="loc-metrics">
                   <div><span class="metric-label">Latitude</span><strong id="loc-lat" class="tabular">--</strong></div>
@@ -981,10 +1047,8 @@
               <div class="about-top">
                 <div class="brand-mark brand-mark-lg argo-logo" aria-hidden="true">
                   <svg viewBox="0 0 120 120" fill="none">
-                    <circle cx="60" cy="60" r="42" stroke="rgba(255,255,255,0.32)" stroke-width="6" stroke-dasharray="180 60" stroke-linecap="round"/>
-                    <path d="M60 24L88 90H72L66 75H54L48 90H32L60 24Z" fill="#fff"/>
-                    <path d="M56.5 62L60 51L63.5 62H56.5Z" fill="var(--accent)"/>
-                    <circle cx="88" cy="34" r="9" fill="#7ef0d8"/>
+                    <path d="M60 22L92 94H75L68 77H52L45 94H28L60 22Z" fill="#ffffff"/>
+                    <path d="M55.5 63L60 51L64.5 63H55.5Z" fill="#1c1b18"/>
                   </svg>
                 </div>
                 <div>
@@ -1027,6 +1091,17 @@
                   <label class="field">
                     <span>GPS Update Interval (seconds)</span>
                     <input type="number" id="setting-loc-interval" min="1" max="3600" value="10" />
+                  </label>
+                  <label class="field">
+                    <span>Custom Save Folder (Photos, Videos, Voice &amp; Screen Recordings)</span>
+                    <div class="inline-form">
+                      <input type="text" id="setting-save-dir" placeholder="C:\Users\...\Downloads\Argo" />
+                      <button type="button" id="btn-browse-save-dir" class="btn btn-secondary btn-sm">Browse…</button>
+                    </div>
+                  </label>
+                  <label class="toggle-row">
+                    <span>Organize into Photos / Videos / Voice / Screen subfolders</span>
+                    <input type="checkbox" id="setting-save-subdirs" class="ios-switch" checked />
                   </label>
                   <div class="info-box">
                     <strong>Local Wi-Fi URLs</strong>
@@ -1217,6 +1292,6 @@
 
   <div id="toast-region" class="toast-region" aria-live="polite"></div>
 
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

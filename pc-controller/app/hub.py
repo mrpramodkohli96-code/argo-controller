@@ -151,7 +151,7 @@ class FleetHub:
             self.latest_frames[device_id] = frame_packet
             await self.broadcast_to_owner(owner_id, frame_packet)
 
-        elif msg_type in ("ui_tree", "apps", "notifications", "social_messages", "social_message", "clipboard", "messages", "media_list", "files_list", "file_text"):
+        elif msg_type in ("ui_tree", "apps", "notifications", "social_messages", "social_message", "clipboard", "messages", "media_list", "files_list", "file_text", "cameras_list"):
             await self.broadcast_to_owner(
                 owner_id,
                 {

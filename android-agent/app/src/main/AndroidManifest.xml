@@ -86,6 +86,12 @@
             android:foregroundServiceType="camera|microphone" />
 
         <service
+            android:name=".service.AudioCaptureService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+
+        <service
             android:name=".service.RemoteAccessibilityService"
             android:exported="true"
             android:label="@string/app_name"

@@ -1578,6 +1578,60 @@
   .hero-home-bar { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 72px; height: 4px; border-radius: 999px; background: rgba(255, 255, 255, 0.42); z-index: 3; }
   .hero-quick-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .hero-quick-row .btn { padding: 8px 10px !important; font-size: 12px !important; min-width: 0; }
+  /* Sidebar Wireless IP & Port Card */
+  .wireless-info-card {
+    background: var(--surface-active);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 9px 11px;
+    display: grid;
+    gap: 5px;
+  }
+  .wireless-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; }
+  .wireless-row code { font-size: 11px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 145px; }
+  /* Location Reverse-Geocoded Address + More Drawer */
+  .loc-address-card {
+    margin-top: 10px;
+    padding: 12px 14px;
+    background: var(--surface-active);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    display: grid;
+    gap: 10px;
+  }
+  .loc-address-main {
+    display: grid;
+    grid-template-columns: 1fr 1fr 1fr auto;
+    gap: 12px;
+    align-items: center;
+  }
+  .loc-address-main > div { display: grid; gap: 2px; min-width: 0; }
+  .loc-address-main strong { font-size: 13.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .loc-more-details {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 8px 14px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .loc-more-details > div { display: grid; gap: 2px; }
+  .loc-full-addr { grid-column: 1 / -1; }
+  /* Camera Lens Chips & Audio Player */
+  .camera-chips-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  .camera-chip {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    color: var(--text-secondary);
+  }
+  .preview-audio { width: 100%; margin-top: 8px; }
+  @media (max-width: 720px) {
+    .loc-address-main { grid-template-columns: 1fr 1fr; }
+  }
   /* Clean compact Antigravity-style notifications (max 3 stacked, sleek card) */
   .toast-region {
     position: fixed !important;

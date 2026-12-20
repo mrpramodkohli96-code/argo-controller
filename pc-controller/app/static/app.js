@@ -13,6 +13,10 @@
     tunnelPollStarted: false,
     torchOn: false,
     appsCache: [],
+    camerasCache: [],
+    recentCaptures: [],
+    geoCache: {},
+    lastGeoKey: "",
     locationsCache: [],
     smsCache: [],
     smsReadFilter: "all",
@@ -318,6 +322,7 @@
       const pill = $("ws-status-pill");
       pill.textContent = "Online";
       pill.className = "pill pill-online";
+      refreshWirelessInfo();
       if (state.selectedId) {
         ws.send(JSON.stringify({ type: "request_cached_frame", device_id: state.selectedId }));
       }
@@ -329,7 +334,7 @@
       pill.className = "pill pill-connecting";
       if (state.token) {
         clearTimeout(state.reconnectTimer);
-        state.reconnectTimer = setTimeout(connectWS, 2500);
+        state.reconnectTimer = setTimeout(connectWS, 900);
       }
     };
 
@@ -399,6 +404,11 @@
     if (msg.type === "apps" && msg.device_id === state.selectedId) {
       state.appsCache = msg.data || [];
       renderAppsList();
+      return;
+    }
+    if (msg.type === "cameras_list" && msg.device_id === state.selectedId) {
+      state.camerasCache = msg.data || [];
+      renderCamerasList();
       return;
     }
     if (msg.type === "notifications" && msg.device_id === state.selectedId) {
@@ -658,10 +668,20 @@
     $("info-storage").textContent = tel.storage_total_gb ? `${tel.storage_free_gb} / ${tel.storage_total_gb} GB` : "--";
     $("info-storage-sub").textContent = tel.storage_total_gb ? "Free / Total internal" : "Tap Refresh on device";
     $("info-ram").textContent = tel.ram_total_gb ? `${tel.ram_free_gb} / ${tel.ram_total_gb} GB` : "--";
-    $("info-os").textContent = `Android ${dev.android_version || tel.android_version || "?"}${tel.sdk_int ? " (SDK " + tel.sdk_int + ")" : ""}`;
-    $("info-patch").textContent = tel.security_patch ? `Patch ${tel.security_patch}` : `${dev.manufacturer || ""} ${dev.model || ""}`.trim();
+    $("info-os").textContent = `Android ${dev.android_version || tel.android_version || "?"}${tel.sdk_int ? " (API " + tel.sdk_int + ")" : ""}`;
+    const osSub = [tel.security_patch ? `Patch ${tel.security_patch}` : "", tel.build_id || "", tel.cpu_abi || ""].filter(Boolean).join(" • ");
+    $("info-patch").textContent = osSub || `${dev.manufacturer || ""} ${dev.model || ""}`.trim();
     $("info-toggles").textContent = `GPS ${gpsOn ? "ON" : "OFF"} • Dev ${devOn ? "ON" : "OFF"}`;
     $("info-uptime").textContent = `ADB Wi-Fi ${wadbOn ? "ON" : "OFF"} • Up ${formatUptime(tel.uptime_sec)}`;
+    if ($("info-display")) {
+      $("info-display").textContent = tel.screen_resolution ? `${tel.screen_resolution} (${tel.refresh_rate_hz || 60}Hz)` : "--";
+      $("info-display-sub").textContent = [tel.screen_dpi ? `${tel.screen_dpi} dpi` : "", tel.hardware || "", tel.device_codename || ""].filter(Boolean).join(" • ") || "Display & SoC";
+    }
+    if ($("info-wifi-ip")) {
+      $("info-wifi-ip").textContent = tel.wifi_ip || tel.network_type || "--";
+      $("info-hw-sub").textContent = [tel.battery_tech || "", dev.manufacturer || "", dev.model || ""].filter(Boolean).join(" • ") || "Device network";
+    }
+    if ($("side-phone-ip") && tel.wifi_ip) $("side-phone-ip").textContent = tel.wifi_ip;
 
     // Live Call State Badge & Speaker/Mute toggles
     const callPill = $("call-state-pill");
@@ -1388,8 +1408,14 @@
         osm.src = src;
       }
       osm.classList.remove("hidden");
+
+      if ($("loc-alt")) $("loc-alt").textContent = latest.altitude ? `${Math.round(latest.altitude)} m` : "--";
+      if ($("loc-bearing")) $("loc-bearing").textContent = latest.bearing ? `${Math.round(latest.bearing)}°` : "--";
+      fetchReverseGeocode(Number(latest.lat), Number(latest.lon));
     } else {
-      ["loc-lat", "loc-lon", "loc-acc", "loc-speed", "loc-provider", "loc-time"].forEach((id) => ($(id).textContent = "--"));
+      ["loc-lat", "loc-lon", "loc-acc", "loc-speed", "loc-provider", "loc-time", "loc-place", "loc-country", "loc-postcode", "loc-suburb", "loc-road", "loc-district", "loc-state", "loc-full-address", "loc-alt", "loc-bearing"].forEach((id) => {
+        if ($(id)) $(id).textContent = "--";
+      });
       mapsLink.classList.add("hidden");
       osm.classList.add("hidden");
     }
@@ -1478,33 +1504,150 @@
   $("btn-loc-now").addEventListener("click", () => sendCommand("get_location"));
   $("btn-refresh-loc-history").addEventListener("click", () => { if (state.selectedId) selectDevice(state.selectedId); });
 
-  // ---- Photos, Videos & Lightbox Preview Manager ----
-  $("btn-photo-back").addEventListener("click", () => sendCommand("capture_photo", { camera: "back" }));
+  function applyGeoDetails(g) {
+    if (!g) return;
+    if ($("loc-place")) $("loc-place").textContent = g.place || g.district || g.state || "--";
+    if ($("loc-country")) $("loc-country").textContent = g.country ? `${g.country}${g.country_code ? " (" + g.country_code + ")" : ""}` : "--";
+    if ($("loc-postcode")) $("loc-postcode").textContent = g.postcode || "--";
+    if ($("loc-suburb")) $("loc-suburb").textContent = g.suburb || "--";
+    if ($("loc-road")) $("loc-road").textContent = [g.house_number, g.road].filter(Boolean).join(" ") || "--";
+    if ($("loc-district")) $("loc-district").textContent = g.district || "--";
+    if ($("loc-state")) $("loc-state").textContent = g.state || "--";
+    if ($("loc-full-address")) $("loc-full-address").textContent = g.display_name || "--";
+  }
+
+  async function fetchReverseGeocode(lat, lon) {
+    const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+    if (state.geoCache[key]) {
+      applyGeoDetails(state.geoCache[key]);
+      return;
+    }
+    if (state.lastGeoKey === key) return;
+    state.lastGeoKey = key;
+    try {
+      const g = await api(`/api/location/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`);
+      state.geoCache[key] = g;
+      applyGeoDetails(g);
+    } catch {}
+  }
+
+  if ($("btn-loc-more")) {
+    $("btn-loc-more").addEventListener("click", () => {
+      const box = $("loc-more-details");
+      const open = box.classList.toggle("hidden") === false;
+      $("btn-loc-more").textContent = open ? "Less ▴" : "More ▾";
+    });
+  }
+
+  async function refreshWirelessInfo() {
+    try {
+      const info = await api("/api/network/wireless");
+      if ($("side-phone-ip")) $("side-phone-ip").textContent = info.phone_ip || (info.adb_ip || "--");
+      if ($("side-adb-ip")) $("side-adb-ip").textContent = info.adb_ip && info.adb_port ? `${info.adb_ip}:${info.adb_port}` : (info.adb_serial || "Offline");
+      if ($("side-pc-url")) $("side-pc-url").textContent = `${info.pc_ip}:${info.pc_port}`;
+    } catch {}
+  }
+  if ($("btn-refresh-wireless")) $("btn-refresh-wireless").addEventListener("click", refreshWirelessInfo);
+
+  if ($("btn-clear-memory")) {
+    $("btn-clear-memory").addEventListener("click", async () => {
+      if (!state.selectedId) return showToast("Select a device first");
+      try {
+        showToast("Clearing phone memory…");
+        const r = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/clear-memory`, { method: "POST" });
+        showToast(r.detail || "Memory cleared");
+        setTimeout(() => sendCommand("refresh_telemetry"), 800);
+      } catch (e) { showToast(e.message); }
+    });
+  }
+
+  function renderCamerasList() {
+    const cams = Array.isArray(state.camerasCache) ? state.camerasCache : [];
+    const chips = $("cameras-summary");
+    if (chips) {
+      chips.replaceChildren();
+      for (const c of cams) {
+        const span = document.createElement("span");
+        span.className = "camera-chip";
+        span.textContent = c.label || `${c.facing} ID ${c.id}`;
+        chips.appendChild(span);
+      }
+    }
+    const fillSelect = (sel) => {
+      if (!sel || !cams.length) return;
+      const prev = sel.value;
+      sel.replaceChildren();
+      for (const c of cams) {
+        const opt = document.createElement("option");
+        opt.value = `id:${c.id}:${c.facing}`;
+        opt.textContent = c.label || `${c.facing} (ID ${c.id})`;
+        sel.appendChild(opt);
+      }
+      if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    };
+    fillSelect($("photo-camera-select"));
+    fillSelect($("video-camera-select"));
+  }
+
+  function parseCameraChoice(val, fallbackFacing = "back") {
+    const s = String(val || fallbackFacing);
+    if (s.startsWith("id:")) {
+      const [, id, facing] = s.split(":");
+      return { camera: facing || fallbackFacing, camera_id: id || "" };
+    }
+    return { camera: s || fallbackFacing, camera_id: "" };
+  }
+
+  if ($("btn-refresh-cameras")) {
+    $("btn-refresh-cameras").addEventListener("click", () => {
+      sendCommand("list_cameras");
+      showToast("Scanning phone cameras…");
+    });
+  }
+
+  // ---- Photos, Videos, Screen & Voice Recorder ----
+  $("btn-photo-back").addEventListener("click", () => {
+    const sel = $("photo-camera-select");
+    sendCommand("capture_photo", parseCameraChoice(sel ? sel.value : "back", "back"));
+  });
   $("btn-photo-front").addEventListener("click", () => sendCommand("capture_photo", { camera: "front" }));
   $("btn-record-video").addEventListener("click", () => {
     const dur = Number($("video-duration-select").value || 0);
-    sendCommand("record_video", {
-      camera: $("video-camera-select").value,
-      duration_sec: dur,
-    });
+    const ch = parseCameraChoice($("video-camera-select").value, "back");
+    sendCommand("record_video", { ...ch, duration_sec: dur });
     showToast(dur === 0 ? "Recording video (no limit)…" : `Recording ${dur}s video…`);
   });
   $("btn-stop-video").addEventListener("click", () => sendCommand("stop_video"));
   if ($("btn-record-screen")) {
-    $("btn-record-screen").addEventListener("click", () => {
+    $("btn-record-screen").addEventListener("click", async () => {
+      if (!state.selectedId) return showToast("Select a device first");
       const dur = Number($("screen-record-duration")?.value || 0);
-      sendCommand("record_screen", { duration_sec: dur });
-      const st = $("screen-record-status");
-      if (st) { st.textContent = "Recording"; st.className = "pill pill-connecting"; }
-      showToast(dur === 0 ? "Screen recording started (no limit)…" : `Recording screen (${dur}s)…`);
+      try {
+        const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/screen-record/start`, {
+          method: "POST",
+          body: JSON.stringify({ duration_sec: dur }),
+        });
+        if (!res.ok) return showToast(res.detail || "Screen recording failed");
+        const st = $("screen-record-status");
+        if (st) { st.textContent = "Recording"; st.className = "pill pill-connecting"; }
+        showToast(res.detail || "Screen recording started");
+      } catch (e) { showToast(e.message); }
     });
   }
   if ($("btn-stop-screen")) {
-    $("btn-stop-screen").addEventListener("click", () => {
-      sendCommand("stop_screen_record");
+    $("btn-stop-screen").addEventListener("click", async () => {
+      if (!state.selectedId) return;
       const st = $("screen-record-status");
-      if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
-      showToast("Screen recording stopped");
+      if (st) { st.textContent = "Saving…"; st.className = "pill pill-connecting"; }
+      try {
+        const res = await api(`/api/devices/${encodeURIComponent(state.selectedId)}/screen-record/stop`, { method: "POST" });
+        if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
+        if (!res.ok) return showToast(res.detail || "Stop failed");
+        showToast("Screen recording ready!");
+      } catch (e) {
+        if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
+        showToast(e.message);
+      }
     });
   }
   if ($("btn-record-audio")) {
@@ -1520,8 +1663,8 @@
     $("btn-stop-audio").addEventListener("click", () => {
       sendCommand("stop_audio");
       const st = $("voice-record-status");
-      if (st) { st.textContent = "Idle"; st.className = "pill pill-muted"; }
-      showToast("Voice recording stopped");
+      if (st) { st.textContent = "Saving…"; st.className = "pill pill-connecting"; }
+      showToast("Stopping & uploading voice recording…");
     });
   }
   $("btn-load-media").addEventListener("click", () => sendCommand("list_media", { kind: $("media-kind-select").value, limit: 120 }));
@@ -1610,25 +1753,82 @@
       return;
     }
 
-    // Otherwise show inside Camera Preview box
+    // Reset recorder status pill when recording finishes uploading
+    if (msg.kind === "audio_capture" && $("voice-record-status")) {
+      $("voice-record-status").textContent = "Idle";
+      $("voice-record-status").className = "pill pill-muted";
+    }
+    if (msg.kind === "screen_record" && $("screen-record-status")) {
+      $("screen-record-status").textContent = "Idle";
+      $("screen-record-status").className = "pill pill-muted";
+    }
+
+    // Track in Recent Captures list for instant replay
+    state.recentCaptures.unshift({ ...msg, authUrl, dlUrl });
+    if (state.recentCaptures.length > 20) state.recentCaptures.pop();
+    renderRecentCaptures();
+    showCaptureInPlayer(msg, authUrl, dlUrl);
+    switchTab("screen");
+    showToast(msg.saved_path ? `Saved ${msg.filename}` : `Ready: ${msg.filename}`);
+  }
+
+  function showCaptureInPlayer(msg, authUrl, dlUrl) {
     const box = $("camera-preview-box");
     const img = $("camera-preview-img");
     const vid = $("camera-preview-video");
+    const aud = $("camera-preview-audio");
     $("camera-preview-title").textContent = `${msg.filename} (${formatSize(msg.size)})`;
+    if ($("camera-preview-saved")) {
+      $("camera-preview-saved").textContent = msg.saved_path ? `Auto-saved: ${msg.saved_path}` : "";
+    }
     $("camera-preview-download").href = dlUrl;
-    if ((msg.mime || "").startsWith("video/")) {
-      img.classList.add("hidden");
+    img.classList.add("hidden");
+    vid.classList.add("hidden");
+    vid.removeAttribute("src");
+    if (aud) { aud.classList.add("hidden"); aud.removeAttribute("src"); }
+    const mime = String(msg.mime || "");
+    if (mime.startsWith("audio/") || msg.kind === "audio_capture") {
+      if (aud) { aud.src = authUrl; aud.classList.remove("hidden"); }
+    } else if (mime.startsWith("video/") || msg.kind === "video_capture" || msg.kind === "screen_record") {
       vid.src = authUrl;
       vid.classList.remove("hidden");
     } else {
-      vid.classList.add("hidden");
-      vid.removeAttribute("src");
       img.src = authUrl;
       img.classList.remove("hidden");
     }
     box.classList.remove("hidden");
-    switchTab("screen");
-    showToast(`Captured ${msg.filename}`);
+  }
+
+  function renderRecentCaptures() {
+    const list = $("recent-captures-list");
+    const cnt = $("recent-captures-count");
+    if (!list) return;
+    if (cnt) cnt.textContent = String(state.recentCaptures.length);
+    list.replaceChildren();
+    for (const c of state.recentCaptures) {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const left = document.createElement("div");
+      left.style.minWidth = "0";
+      const title = document.createElement("strong");
+      title.textContent = c.filename;
+      title.style.display = "block";
+      title.style.fontSize = "12.5px";
+      const sub = document.createElement("span");
+      sub.className = "muted small";
+      const tag = c.kind === "audio_capture" ? "Voice" : c.kind === "screen_record" ? "Screen" : c.kind === "video_capture" ? "Video" : "Photo";
+      sub.textContent = `${tag} • ${formatSize(c.size)}${c.saved_path ? " • Saved" : ""}`;
+      left.appendChild(title);
+      left.appendChild(sub);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-sm";
+      btn.textContent = c.kind === "photo_capture" ? "View" : "Play";
+      btn.addEventListener("click", () => showCaptureInPlayer(c, c.authUrl, c.dlUrl));
+      row.appendChild(left);
+      row.appendChild(btn);
+      list.appendChild(row);
+    }
   }
 
   $("media-sort-select").addEventListener("change", renderMediaGrid);
@@ -2184,6 +2384,8 @@
       $("setting-tunnel-token").value = settings.cloudflare_tunnel_token || "";
       $("setting-auto-tunnel").checked = settings.auto_tunnel !== false;
       $("setting-loc-interval").value = settings.location_interval_sec || 10;
+      if ($("setting-save-dir")) $("setting-save-dir").value = settings.save_dir || "";
+      if ($("setting-save-subdirs")) $("setting-save-subdirs").checked = settings.save_subdir_by_type !== false;
       $("settings-effective-url").textContent = settings.effective_url || "--";
       const t = settings.tunnel || {};
       $("settings-tunnel-state").textContent = t.public_url ? `Active (${t.mode})` : t.running ? "Connecting..." : (t.error || "Stopped");
@@ -2253,11 +2455,24 @@
         cloudflare_tunnel_token: $("setting-tunnel-token").value.trim(),
         auto_tunnel: $("setting-auto-tunnel").checked,
         location_interval_sec: Number($("setting-loc-interval").value || 10),
+        save_dir: $("setting-save-dir") ? $("setting-save-dir").value.trim() : "",
+        save_subdir_by_type: $("setting-save-subdirs") ? $("setting-save-subdirs").checked : true,
       }),
     });
     showToast("Settings saved & applied");
     setTimeout(() => { refreshTunnelStatus(); loadSettingsPage(); }, 1800);
   });
+  if ($("btn-browse-save-dir")) {
+    $("btn-browse-save-dir").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/settings/browse-folder", { method: "POST" });
+        if (res.ok && res.save_dir) {
+          $("setting-save-dir").value = res.save_dir;
+          showToast(`Save folder set: ${res.save_dir}`);
+        }
+      } catch (e) { showToast(e.message); }
+    });
+  }
   $("btn-refresh-app-info").addEventListener("click", loadSettingsPage);
   $("btn-refresh-server-log").addEventListener("click", loadSettingsPage);
   $("btn-copy-server-log").addEventListener("click", async () => {
