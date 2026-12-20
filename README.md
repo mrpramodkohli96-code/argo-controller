@@ -11,7 +11,7 @@ Real-time remote control, live screen mirroring, locked-speaker walkie-talkie, G
 ![Stack](https://img.shields.io/badge/stack-Kotlin%20%7C%20Jetpack%20Compose%20%7C%20FastAPI-6e6a61?style=flat-square)
 ![Release](https://img.shields.io/badge/APKs-Signed%20Release-1f7a4d?style=flat-square)
 
-[**Download Signed APKs**](https://github.com/mrpramodkohli96-code/argo-controller/releases/tag/v4.0.0) · [**Architecture**](#architecture) · [**Features**](#features) · [**Quick Start**](#quick-start) · [**Build From Source**](#building-from-source)
+[**Download Signed APKs**](https://github.com/mrpramodkohli96-code/argo-controller/releases/tag/v4.0.0) · [**Windows Installer**](#windows-installer) · [**Private Network (Tailscale)**](docs/TAILSCALE_PRIVATE_SETUP.md) · [**Architecture**](#architecture) · [**Features**](#features) · [**Quick Start**](#quick-start) · [**Build From Source**](#building-from-source)
 
 </div>
 
@@ -43,6 +43,17 @@ Signed with the official **Argo Release Key** (V1 + V2 + V3 APK signature scheme
 | **Checksums** | `SHA256SUMS.txt` | — | `v4.0.0` | [View SHA-256](https://github.com/mrpramodkohli96-code/argo-controller/releases/download/v4.0.0/SHA256SUMS.txt) |
 
 All releases: [GitHub Releases](https://github.com/mrpramodkohli96-code/argo-controller/releases)
+
+### Windows Installer
+Build and install `Argo.exe` cleanly into `%LOCALAPPDATA%\Programs\Argo\Argo.exe` with Desktop & Start Menu shortcuts and persistent settings/database stored in `%LOCALAPPDATA%\Argo\`:
+
+```powershell
+.\scripts\build_windows_exe.ps1
+.\scripts\install_windows.ps1
+```
+
+### Private Network Setup (Tailscale — No Public URL, No Credit Card)
+See the full step-by-step guide in [**docs/TAILSCALE_PRIVATE_SETUP.md**](docs/TAILSCALE_PRIVATE_SETUP.md) to access Argo privately over Wi-Fi and 4G/5G using end-to-end encrypted WireGuard.
 
 ```text
 Signing Certificate (SHA-256):
